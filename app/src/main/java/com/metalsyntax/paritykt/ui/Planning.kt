@@ -142,6 +142,7 @@ fun BudgetGoalsScreen(nav: Nav, goals: Boolean) {
 private fun Budgets(month: YearMonth, creating: Boolean, doneCreating: () -> Unit) {
     val d = Store.data
     var edit by remember { mutableStateOf<Budget?>(null) }
+    var open by remember { mutableStateOf<Budget?>(null) } // sobre abierto: sus movimientos del mes (BudgetView.tsx)
     val list = d.activeBudgets(month)
     val limit = list.sumOf { it.limit }
     val received = d.monthTx(month).filter { it.type == TxType.INCOME }.sumOf { it.normalizedAmountUSD }
@@ -184,12 +185,24 @@ private fun Budgets(month: YearMonth, creating: Boolean, doneCreating: () -> Uni
             }
             Section(t("activeEnvelopes"))
         }
-        items(list.sortedByDescending { d.spentUsd(it.categoryId, month) / it.limit }, key = { it.key }) { b ->
-            val s = d.spentUsd(b.categoryId, month)
-            val c = category(b.categoryId)
+        items(list.sortedByDescending { d.spentUsd(it, month) / it.limit }, key = { it.key }) { b ->
+            val s = d.spentUsd(b, month)
+            val c = b.shownCategory
             val f = if (b.limit > 0) s / b.limit else 0.0
             val (status, col) = when { f > 1 -> t("kt_exceeded") to Expense; f > 0.8 -> t("kt_near_limit") to Warning; else -> t("onTrack") to Income }
-            ProgressCard(c.name, icon(c.icon), catColor(c), s, b.limit, status, col, shown(s), "${t("kt_of")} ${shown(b.limit)}", amountSub = secondary(s)) { edit = b }
+            ProgressCard(c.name, icon(c.icon), catColor(c), s, b.limit, status, col, shown(s), "${t("kt_of")} ${shown(b.limit)}", amountSub = secondary(s)) { open = b }
+        }
+    }
+    open?.let { b ->
+        val c = b.shownCategory
+        val txs = d.transactions.filter { it.type == TxType.EXPENSE && it.category == (b.parentId ?: b.categoryId) &&
+            (it.extra.optString("budgetMonth").ifBlank { it.date }).startsWith(month.toString()) }.sortedByDescending { it.date }
+        TitledSheet(c.name, "${shown(d.spentUsd(b, month))} ${t("kt_of")} ${shown(b.limit)}", onDismiss = { open = null }) {
+            Spacer(Modifier.height(10.dp))
+            if (txs.isEmpty()) EmptyNote(t("noTransactions"))
+            txs.forEach { TxRow(it) { } }
+            Spacer(Modifier.height(12.dp))
+            BrandButton(t("kt_edit_limit"), icon = Icons.Outlined.Edit) { edit = b; open = null }
         }
     }
     if (creating || edit != null) {
@@ -202,9 +215,10 @@ private fun Budgets(month: YearMonth, creating: Boolean, doneCreating: () -> Uni
         FormSheet(if (initial == null) t("kt_new_envelope") else t("kt_edit_limit"), close, saveEnabled = v != null && v > 0, onSave = {
             // al editar en un mes se guarda como sobre de ese mes (el general sigue igual para los demás)
             if (initial != null && initial.categoryId != cat) Store.removeBudget(initial, month)
-            Store.saveBudget(Budget(cat, v!!, month.toString())); close()
+            // un sobre personalizado de la web conserva nombre, ícono y categoría padre (están en extra)
+            Store.saveBudget(if (initial?.customName != null) initial.copy(limit = v!!, month = month.toString(), updatedAt = nowIso()) else Budget(cat, v!!, month.toString())); close()
         }, onDelete = initial?.let { { Store.removeBudget(it, month); close() } }) {
-            CategoryPicker(t("category"), CATEGORIES.filter { !it.income && it.id != "transfer" }, cat) { cat = it }
+            if (initial?.customName == null) CategoryPicker(t("category"), CATEGORIES.filter { !it.income && it.id != "transfer" }, cat) { cat = it }
             Field(amount, { amount = it }, t("monthlyLimit"), number = true, suffix = "USD")
         }
     }

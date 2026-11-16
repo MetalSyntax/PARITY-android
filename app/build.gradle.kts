@@ -11,26 +11,10 @@ android {
         applicationId = "com.metalsyntax.paritykt" // distinto de la Parity actual: conviven en el teléfono
         minSdk = 26
         targetSdk = 34
-        versionCode = 11
-        versionName = "0.6.2"
-    }
-
-    // A/B: Legacy = la app parecida a la web (mismo paquete, se actualiza sin perder datos);
-    // Modern = el rediseño de docs/REDISENO_DASHBOARD.md, paquete aparte para instalarlas lado a lado
-    flavorDimensions += "variant"
-    productFlavors {
-        create("legacy") {
-            dimension = "variant"
-            resValue("string", "app_name", "Parity Legacy")
-            buildConfigField("boolean", "MODERN", "false")
-        }
-        create("modern") {
-            dimension = "variant"
-            applicationIdSuffix = ".modern"
-            versionNameSuffix = "-modern"
-            resValue("string", "app_name", "Parity Modern")
-            buildConfigField("boolean", "MODERN", "true")
-        }
+        versionCode = 13
+        versionName = "0.7.1"
+        // una sola app: lo que era Parity Modern ahora son funciones que se encienden en Perfil → Funciones
+        resValue("string", "app_name", "Parity")
     }
 
     buildTypes {

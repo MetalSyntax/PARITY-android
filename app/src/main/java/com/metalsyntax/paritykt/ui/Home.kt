@@ -78,7 +78,7 @@ fun pct(v: Double, total: Double) = if (total > 0) "${"%.0f".format(v / total * 
 
 @Composable
 fun HomeScreen(nav: Nav) {
-    if (MODERN) { ModernHome(nav); return }
+    if (Feature.HOME.on) { ModernHome(nav); return }
     val d = Store.data
     val month = d.monthTx()
     LazyColumn(contentPadding = PaddingValues(16.dp, 8.dp, 16.dp, 32.dp)) {
@@ -121,8 +121,8 @@ fun androidx.compose.foundation.lazy.LazyListScope.homeWidget(w: Widget, d: AppD
                     Section(t("budget"), t("kt_see_all")) { nav.go(Route.BUDGET) }
                     GlassCard(Modifier.fillMaxWidth(), onClick = { nav.go(Route.BUDGET) }) {
                         Column(Modifier.padding(horizontal = 18.dp, vertical = 10.dp)) {
-                            budgets.sortedByDescending { d.spentUsd(it.categoryId) / it.limit }.take(3).forEach { b ->
-                                val spent = d.spentUsd(b.categoryId); val c = category(b.categoryId)
+                            budgets.sortedByDescending { d.spentUsd(it) / it.limit }.take(3).forEach { b ->
+                                val spent = d.spentUsd(b); val c = b.shownCategory
                                 Progress(c.name, spent, b.limit, "${money(spent)} / ${money(b.limit)}", catColor(c))
                             }
                         }
@@ -420,14 +420,14 @@ fun CustomizerSheet(onDismiss: () -> Unit) {
                 Column(Modifier.weight(1f)) { Text(t("kt_customize_dashboard"), style = MaterialTheme.typography.headlineSmall, color = Ink); Caps(t("layoutControl")) }
                 RoundIcon(Icons.Outlined.Close, t("close"), onDismiss, tint = Muted, size = 40.dp, bg = Bg)
             }
-            Section(if (MODERN) t("kt_more_on_home") else t("widgets"))
-            Prefs.widgets.filter { !MODERN || it in MODERN_EXTRAS }.forEach { w -> key("w" + w.name) {
+            Section(if (Feature.HOME.on) t("kt_more_on_home") else t("widgets"))
+            Prefs.widgets.filter { !Feature.HOME.on || it in MODERN_EXTRAS }.forEach { w -> key("w" + w.name) {
                 ListRow(t(w.key), Modifier.reorderItem(st, "w" + w.name), icon = widgetIcon(w), color = Bg, handle = { DragHandle(st, "w" + w.name, wKeys) },
                     trailingSlot = { Toggle(w !in Prefs.hidden) { Prefs.toggleWidget(w) } })
             } }
             // no se desmarcan: cada casilla se cambia por otra acción, así la fila del Inicio nunca queda con huecos
-            if (!MODERN) Section(t("quickActions"), t("kt_tap_to_change"))
-            if (!MODERN) Prefs.quick.forEach { r -> key("q" + r.name) {
+            if (!Feature.HOME.on) Section(t("quickActions"), t("kt_tap_to_change"))
+            if (!Feature.HOME.on) Prefs.quick.forEach { r -> key("q" + r.name) {
                 ListRow(t(r.key), Modifier.reorderItem(st, "q" + r.name), icon = routeIcon(r), tint = routeColor(r), color = Bg,
                     handle = { DragHandle(st, "q" + r.name, Prefs.quick.map { "q" + it.name }.toSet()) },
                     trailingSlot = { Icon(Icons.Outlined.SwapHoriz, t("kt_change"), tint = Muted) }) { replacing = r }

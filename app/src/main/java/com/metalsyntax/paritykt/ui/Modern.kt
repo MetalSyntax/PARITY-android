@@ -351,7 +351,7 @@ fun SwipeTx(tx: Transaction, nav: Nav) {
 fun PlanHub(nav: Nav) {
     val d = Store.data
     val bs = d.activeBudgets()
-    val limit = bs.sumOf { it.limit }; val spent = bs.sumOf { d.spentUsd(it.categoryId) }
+    val limit = bs.sumOf { it.limit }; val spent = bs.sumOf { d.spentUsd(it) }
     val goals = d.goals.filter { !it.completed }
     val best = goals.filter { it.targetAmount > 0 }.maxByOrNull { it.savedAmount / it.targetAmount }
     val next = d.scheduled.filter { it.type == TxType.EXPENSE }.minByOrNull { it.date }

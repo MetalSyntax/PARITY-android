@@ -46,8 +46,12 @@ data class AppData(
         val specific = budgets.filter { it.month == m.toString() }
         return (specific + budgets.filter { it.month == null && specific.none { s -> s.categoryId == it.categoryId } }).filter { it.limit >= 0 }
     }
-    fun spentUsd(categoryId: String, m: YearMonth = YearMonth.now()) =
-        monthTx(m).filter { it.type == TxType.EXPENSE && it.category == categoryId }.sumOf { it.normalizedAmountUSD }
+    /** Gastado en la categoría en el mes; como la web, un gasto asignado a otro mes (budgetMonth) cuenta en ese mes. */
+    fun spentUsd(categoryId: String, m: YearMonth = YearMonth.now()) = transactions.filter {
+        it.type == TxType.EXPENSE && it.category == categoryId && (it.extra.optString("budgetMonth").ifBlank { it.date }).startsWith(m.toString())
+    }.sumOf { it.normalizedAmountUSD }
+    /** Gastado de un sobre: los personalizados de la web cuentan los gastos de su categoría padre (BudgetView.tsx). */
+    fun spentUsd(b: Budget, m: YearMonth = YearMonth.now()) = spentUsd(b.parentId ?: b.categoryId, m)
 }
 
 /**

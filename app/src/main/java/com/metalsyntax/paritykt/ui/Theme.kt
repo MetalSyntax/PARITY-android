@@ -31,10 +31,16 @@ enum class Route(val key: String, val webId: String) {
     PROFILE("profile", "PROFILE"), HUB("kt_plan_hub", "PLAN_HUB"), // HUB: centro «Plan» de Parity Modern
 }
 
-/** Variante del A/B (flavor): Parity Modern = rediseño de docs/REDISENO_DASHBOARD.md. */
-val MODERN = com.metalsyntax.paritykt.BuildConfig.MODERN
+/**
+ * Funciones que venían de Parity Modern (docs/REDISENO_DASHBOARD.md). Ya no hay dos apps: cada una se enciende sola en
+ * Perfil → Funciones y todas vienen apagadas (la app arranca como la Legacy de siempre).
+ */
+enum class Feature(val key: String) {
+    NAV("kt_f_nav"), HOME("kt_f_home"), SWIPE("kt_f_swipe"), SMART("kt_f_smart"), TEMPLATES("kt_f_tpl"), CELEBRATE("kt_f_party");
+    val on get() = this in Prefs.features
+}
 
-/** En Modern el Inicio ya trae saldo, acciones, «Para hoy» y recientes; estos widgets son extras opcionales (apagados por defecto). */
+/** Con el Inicio simplificado, el Inicio ya trae saldo, acciones, «Para hoy» y recientes; estos widgets son extras opcionales. */
 val MODERN_EXTRAS = listOf(Widget.CONVERTER, Widget.WALLETS, Widget.EXPENSES, Widget.INCOME_EXPENSE, Widget.BUDGET, Widget.GOALS)
 
 /** Widgets del Inicio que se pueden ocultar y reordenar (Personalizar Dashboard de la web). */
@@ -54,7 +60,8 @@ object Prefs {
     var balanceVisible by mutableStateOf(true); private set
     var display by mutableStateOf(Currency.USD); private set
     var widgets by mutableStateOf(Widget.entries.toList()); private set       // orden
-    var hidden by mutableStateOf(Widget.entries.filter { !it.on || (MODERN && it in MODERN_EXTRAS) }.toSet()); private set
+    var hidden by mutableStateOf(Widget.entries.filter { !it.on }.toSet()); private set
+    var features by mutableStateOf(emptySet<Feature>()); private set
     var quick by mutableStateOf(QUICK_DEFAULT); private set                    // acciones rápidas, en orden
     var hideWelcome by mutableStateOf(false); private set
     var hideName by mutableStateOf(false); private set
@@ -78,6 +85,8 @@ object Prefs {
         // widgets nuevos que no estaban en el orden guardado van al final
         widgets = list("widgets", Widget.entries.toList()).let { it + (Widget.entries - it.toSet()) }
         hidden = list("hidden", hidden.toList()).toSet()
+        features = list("features", emptyList<Feature>()).toSet()
+        favorites = fillFavorites(favorites)
         // antes se podían desmarcar; ahora las casillas solo se cambian: mínimo 4 para que la fila no quede vacía
         quick = list("quick", QUICK_DEFAULT).let { q -> if (q.size >= 4) q else q + (QUICK_DEFAULT - q.toSet()).take(4 - q.size) }
         hideWelcome = sp.getBoolean("hideWelcome", false); hideName = sp.getBoolean("hideName", false)
@@ -92,7 +101,8 @@ object Prefs {
 
     fun applyMode(m: Mode) { mode = m; put("mode", m.name) }
     fun applyAccent(c: Color) { accent = c; put("accent", c.value.toLong()) }
-    fun saveFavorites(r: List<Route>) { favorites = r.take(3); put("favorites", favorites.joinToString(",") { it.name }) }
+    fun saveFavorites(r: List<Route>) { favorites = fillFavorites(r); put("favorites", favorites.joinToString(",") { it.name }) }
+    fun toggleFeature(f: Feature) { features = if (f in features) features - f else features + f; put("features", features.joinToString(",") { it.name }) }
     fun toggleBalance() { balanceVisible = !balanceVisible; put("balanceVisible", balanceVisible) }
     @JvmName("applyBalanceVisible") fun setBalanceVisible(v: Boolean) { balanceVisible = v; put("balanceVisible", v) }
     @JvmName("applyDisplay") fun setDisplay(c: Currency) { display = c; put("display", c.name) }
@@ -108,6 +118,13 @@ object Prefs {
     @JvmName("applyPayCycle") fun setPayCycle(v: String) { payCycle = v; put("payCycle", v) }
     fun finishOnboarding() { onboarded = true; put("onboarded", true) }
 }
+
+/** La barra siempre tiene 3 favoritos: sin repetidos ni Inicio/Plan, y si faltan se completan (antes se podían quitar y quedaba con huecos). */
+fun fillFavorites(r: List<Route>): List<Route> {
+    val ok = r.filter { it != Route.HOME && it != Route.HUB }.distinct().take(3)
+    return ok + FAV_DEFAULT.filter { it !in ok }.take(3 - ok.size)
+}
+val FAV_DEFAULT = listOf(Route.WALLETS, Route.ANALYSIS, Route.PROFILE, Route.TX, Route.BUDGET)
 
 val QUICK_DEFAULT = listOf(Route.TX, Route.BUDGET, Route.PLAN, Route.ANALYSIS, Route.WALLETS, Route.GOALS, Route.SHOPPING, Route.PROFILE)
 

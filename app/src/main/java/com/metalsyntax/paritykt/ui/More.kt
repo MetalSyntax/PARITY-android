@@ -46,6 +46,7 @@ import java.time.YearMonth
 fun WalletsScreen(nav: Nav) {
     val d = Store.data
     var tab by remember { mutableIntStateOf(1) }
+    var incMonth by remember { mutableStateOf(YearMonth.now()) } // mes de la pestaña Ingresos (WalletView.tsx)
     var edit by remember { mutableStateOf<Account?>(null) }
     var creating by remember { mutableStateOf(false) }
     val list = rememberLazyListState()
@@ -61,7 +62,16 @@ fun WalletsScreen(nav: Nav) {
                     container = Surface1) { tab = it }
             }
         }
-        if (tab == 0) incomeTab(d, nav)
+        if (tab == 0) {
+            item {
+                val months = remember(d.transactions) { (d.transactions.mapNotNull { runCatching { YearMonth.parse(it.date.take(7)) }.getOrNull() } +
+                    YearMonth.now()).distinct().sortedDescending().take(24) }
+                Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 12.dp), horizontalArrangement = Arrangement.End) {
+                    MonthPicker(incMonth, months) { incMonth = it }
+                }
+            }
+            incomeTab(d, nav, incMonth)
+        }
         else {
             item {
                 Box(Modifier.padding(horizontal = 16.dp)) {
@@ -112,12 +122,12 @@ private fun WalletCard(a: Account, modifier: Modifier, handle: @Composable () ->
 }
 
 /** Pestaña Ingresos: fuentes activas, ingreso del mes (realizado / pendiente), neto e historial. */
-private fun androidx.compose.foundation.lazy.LazyListScope.incomeTab(d: AppData, nav: Nav) {
-    val month = d.monthTx()
+private fun androidx.compose.foundation.lazy.LazyListScope.incomeTab(d: AppData, nav: Nav, ym: YearMonth = YearMonth.now()) {
+    val month = d.monthTx(ym)
     val incomes = month.filter { it.type == TxType.INCOME }
     val total = incomes.sumOf { it.normalizedAmountUSD }
     val expense = month.filter { it.type == TxType.EXPENSE }.sumOf { it.normalizedAmountUSD }
-    val pending = d.scheduled.filter { it.type == TxType.INCOME && it.date.startsWith(YearMonth.now().toString()) }.sumOf { Store.usd(it.amount, it.currency) }
+    val pending = d.scheduled.filter { it.type == TxType.INCOME && it.date.startsWith(ym.toString()) }.sumOf { Store.usd(it.amount, it.currency) }
     val sources = incomes.groupBy { it.category }.map { (id, l) -> category(id) to l.sumOf { it.normalizedAmountUSD } }.sortedByDescending { it.second }
     item {
         Column(Modifier.padding(horizontal = 16.dp)) {
@@ -350,6 +360,7 @@ fun ProfileScreen(nav: Nav) {
     var more by remember { mutableStateOf(fields.values.any { it.value.isNotBlank() }) }
     var customize by remember { mutableStateOf(false) }
     var tutorials by remember { mutableStateOf(false) }
+    var favSlot by remember { mutableStateOf<Int?>(null) } // casilla de la barra que se va a cambiar
     val photo = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         uri ?: return@rememberLauncherForActivityResult
         scope.launch { if (!withContext(Dispatchers.IO) { runCatching { AvatarStore.save(ctx, uri) }.getOrDefault(false) }) nav.snack(t("kt_photo_failed")) }
@@ -473,26 +484,31 @@ fun ProfileScreen(nav: Nav) {
         if (Prefs.dev) item {
             SettingsGroup(t("kt_ab_metrics"), Icons.Outlined.Insights, tint = Warning) {
                 val week = (0L..6L).count { n -> val day = java.time.LocalDate.now().minusDays(n).toString(); d.transactions.any { it.date.startsWith(day) } }
-                SettingRow(t("kt_ab_variant"), if (MODERN) "Parity Modern" else "Parity Legacy") {}
+                SettingRow(t("kt_features"), Feature.entries.filter { it.on }.joinToString { t(it.key) }.ifEmpty { "—" }) {}
                 SettingRow(t("kt_ab_time"), Metrics.medianSeconds()?.let { "%.1f s · n=%d".format(it, Metrics.saves.size) } ?: "—") {}
                 SettingRow(t("kt_ab_receipts"), if (Metrics.total > 0) "%.0f%% (%d/%d)".format(Metrics.receipts * 100.0 / Metrics.total, Metrics.receipts, Metrics.total) else "—") {}
                 SettingRow(t("kt_ab_days"), "$week / 7") {}
             }
         }
-        // Modern tiene la barra fija (Inicio, Movimientos, Plan, Billeteras): no hay favoritos que elegir
-        if (!MODERN) item {
+        // Funciones de la antigua Parity Modern: cada una con su interruptor, independientes entre sí
+        item {
+            SettingsGroup(t("kt_features"), Icons.Outlined.AutoAwesome) {
+                Text(t("kt_features_desc"), style = MaterialTheme.typography.bodySmall, color = Muted)
+                Feature.entries.forEach { f ->
+                    SettingRow(t(f.key), t(f.key + "_d")) { Toggle(f.on) { Prefs.toggleFeature(f) } }
+                }
+            }
+        }
+        // con el Menú Plan la barra es fija (Inicio, Movimientos, Plan, Billeteras): no hay favoritos que elegir
+        if (!Feature.NAV.on) item {
             SettingsGroup(t("navbarFavorites"), Icons.Outlined.Dashboard) {
-                Text("${Prefs.favorites.size} / 3", style = MaterialTheme.typography.labelMedium, color = Brand)
-                Spacer(Modifier.height(8.dp))
-                OptionGrid(Route.entries.filter { it != Route.HOME && it != Route.HUB }, { it in Prefs.favorites }, color = { routeColor(it).copy(alpha = 0.25f) },
-                    enabled = { it in Prefs.favorites || Prefs.favorites.size < 3 },
-                    onPick = { r -> Prefs.saveFavorites(if (r in Prefs.favorites) Prefs.favorites - r else Prefs.favorites + r) }) { r, on ->
-                    Icon(routeIcon(r), null, tint = if (on) routeColor(r) else Muted.copy(alpha = 0.7f), modifier = Modifier.size(22.dp))
-                    Spacer(Modifier.height(6.dp))
-                    Text(t(r.key), style = MaterialTheme.typography.labelSmall, color = if (on) Ink else Muted, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
+                // siempre 3 casillas: no se quitan, se cambian; si eliges una que ya está en la barra, intercambian lugar
+                Prefs.favorites.forEachIndexed { i, r ->
+                    ListRow(t(r.key), subtitle = t("kt_fav_slot", i + 1), icon = routeIcon(r), tint = routeColor(r), color = Bg,
+                        trailingSlot = { Icon(Icons.Outlined.SwapHoriz, t("kt_change"), tint = Muted) }) { favSlot = i }
                 }
                 Spacer(Modifier.height(6.dp))
-                Text("ⓘ ${t("navbarFavoritesDesc")}", style = MaterialTheme.typography.bodySmall, color = Muted)
+                Text("ⓘ ${t("kt_fav_hint")}", style = MaterialTheme.typography.bodySmall, color = Muted)
             }
         }
         item {
@@ -559,6 +575,18 @@ fun ProfileScreen(nav: Nav) {
     legal?.let { LegalSheet(it) { legal = null } }
     if (customize) CustomizerSheet { customize = false }
     if (tutorials) TutorialsSheet({ tutorials = false; nav.tutorial(it) }) { tutorials = false }
+    favSlot?.let { i ->
+        val old = Prefs.favorites[i]
+        TitledSheet(t("kt_replace_with"), t(old.key), onDismiss = { favSlot = null }) {
+            Spacer(Modifier.height(10.dp))
+            Route.entries.filter { it != Route.HOME && it != Route.HUB && it != old }.forEach { r ->
+                val used = r in Prefs.favorites
+                ListRow(t(r.key), subtitle = if (used) t("kt_swap_positions") else null, icon = routeIcon(r), tint = routeColor(r), color = Bg) {
+                    Prefs.saveFavorites(swapQuick(Prefs.favorites, old, r)); favSlot = null
+                }
+            }
+        }
+    }
     if (reset) Confirm(t("resetAppData"), t("resetAppDataConfirm"), t("delete"), danger = true, onDismiss = { reset = false }) {
         reset = false
         // la copia automática no debe pisar el respaldo de la carpeta con datos vacíos

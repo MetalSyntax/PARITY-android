@@ -1,10 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- «P» hecha con la cartera: la cartera es el ojo de la P, le sale una línea corta, adentro las dos barras originales (paridad) y el broche con su botón -->
+<!-- «P» hecha con la cartera: la cartera es el ojo de la P (cuerpo 48×38), le sale una línea muy corta (8 por debajo), adentro las dos barras (paridad) y el broche con su botón. Centrado en la zona segura 66dp. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
-    <path android:strokeColor="#FFFFFF" android:strokeWidth="6" android:pathData="M41,29h24a9,9 0,0 1,9 9v16a9,9 0,0 1,-9 9h-24a9,9 0,0 1,-9 -9v-16a9,9 0,0 1,9 -9z" />
-    <path android:strokeColor="#FFFFFF" android:strokeWidth="6" android:strokeLineCap="round" android:pathData="M32,50V77" />
-    <path android:fillColor="#FFFFFF" android:pathData="M67,40h9a4,4 0,0 1,4 4v4a4,4 0,0 1,-4 4h-9a4,4 0,0 1,-4 -4v-4a4,4 0,0 1,4 -4z" />
-    <path android:fillColor="#6366F1" android:pathData="M73,46m-2.5,0a2.5,2.5 0,1 1,5 0a2.5,2.5 0,1 1,-5 0" />
-    <path android:fillColor="#FFFFFF" android:pathData="M45,37h10a3,3 0,0 1,3 3v0a3,3 0,0 1,-3 3h-10a3,3 0,0 1,-3 -3v0a3,3 0,0 1,3 -3z" />
-    <path android:fillColor="#FFFFFF" android:pathData="M45,49h10a3,3 0,0 1,3 3v0a3,3 0,0 1,-3 3h-10a3,3 0,0 1,-3 -3v0a3,3 0,0 1,3 -3z" />
+    <path android:strokeColor="#FFFFFF" android:strokeWidth="6" android:pathData="M37,31h30a9,9 0,0 1,9,9v20a9,9 0,0 1,-9,9h-30a9,9 0,0 1,-9,-9v-20a9,9 0,0 1,9,-9z" />
+    <path android:strokeColor="#FFFFFF" android:strokeWidth="6" android:strokeLineCap="round" android:pathData="M28,56V77" />
+    <path android:fillColor="#FFFFFF" android:pathData="M71,44h8a4,4 0,0 1,4,4v4a4,4 0,0 1,-4,4h-8a4,4 0,0 1,-4,-4v-4a4,4 0,0 1,4,-4z" />
+    <path android:fillColor="#6366F1" android:pathData="M77,50m-2.5,0a2.5,2.5 0,1 1,5,0a2.5,2.5 0,1 1,-5,0" />
+    <path android:fillColor="#FFFFFF" android:pathData="M45,41h9a3,3 0,0 1,3,3a3,3 0,0 1,-3,3h-9a3,3 0,0 1,-3,-3a3,3 0,0 1,3,-3z" />
+    <path android:fillColor="#FFFFFF" android:pathData="M45,53h9a3,3 0,0 1,3,3a3,3 0,0 1,-3,3h-9a3,3 0,0 1,-3,-3a3,3 0,0 1,3,-3z" />
 </vector>

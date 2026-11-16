@@ -47,6 +47,11 @@ data class ScheduledPayment(
 
 data class Budget(val categoryId: String, val limit: Double, val month: String? = null, val updatedAt: String = nowIso(), val extra: JSONObject = JSONObject()) {
     val key get() = categoryId + "|" + (month ?: "")
+    /** Sobre personalizado creado en la web (categoryId «custom_…»): nombre, ícono y categoría de la que cuenta el gasto. */
+    val customName get() = extra.optString("customName").ifBlank { null }
+    val parentId get() = extra.optString("parentCategoryId").ifBlank { null }
+    /** Lo que se ve: el sobre personalizado con su nombre/ícono; si no, la categoría. */
+    val shownCategory get() = customName?.let { Category(categoryId, it, extra.optString("customIcon").ifBlank { "box" }) } ?: category(categoryId)
 }
 
 data class Goal(
@@ -58,6 +63,7 @@ data class Goal(
 data class ShoppingItem(
     val id: String = newId(), val name: String, val quantity: String = "1", val completed: Boolean = false,
     val price: Double? = null, val currency: Currency? = null,
+    val extra: JSONObject = JSONObject(), // categoryId y demás campos de la web: se conservan al guardar
 )
 
 data class ShoppingList(
@@ -159,9 +165,9 @@ object Json {
         .put("deadline", g.deadline).put("icon", g.icon).put("color", g.color).put("completed", g.completed).put("updatedAt", g.updatedAt)
 
     private fun item(o: JSONObject) = ShoppingItem(o.getString("id"), o.optString("name"), o.optString("quantity", "1"), o.optBoolean("completed"),
-        o.dbl("price"), o.str("currency")?.let(::cur))
+        o.dbl("price"), o.str("currency")?.let(::cur), rest(o, "id", "name", "quantity", "completed", "price", "currency"))
 
-    private fun item(i: ShoppingItem) = JSONObject().put("id", i.id).put("name", i.name).put("quantity", i.quantity).put("completed", i.completed)
+    private fun item(i: ShoppingItem) = base(i.extra).put("id", i.id).put("name", i.name).put("quantity", i.quantity).put("completed", i.completed)
         .apply { i.price?.let { put("price", it) }; i.currency?.let { put("currency", it.name) } }
 
     fun list(o: JSONObject) = ShoppingList(o.getString("id"), o.optString("name"),

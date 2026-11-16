@@ -16,6 +16,10 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.style.TextAlign
@@ -43,17 +47,20 @@ import androidx.compose.runtime.saveable.rememberSaveable
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun TxEditor(initial: Transaction?, type0: TxType, autoScan: Boolean = false, onDone: () -> Unit) {
+fun TxEditor(initial: Transaction?, type0: TxType, autoScan: Boolean = false, startCurrency: Currency? = null, onDone: () -> Unit) {
     val d = Store.data
     if (d.accounts.isEmpty()) {
         Confirm(t("kt_first_wallet"), t("kt_first_wallet_desc"), t("done"), onDismiss = onDone, onConfirm = onDone)
         return
     }
     var type by rememberSaveable { mutableStateOf(initial?.type ?: type0) }
-    var accountId by rememberSaveable { mutableStateOf(initial?.accountId ?: d.accounts.first().id) }
+    // empezar en una moneda (pulsación larga en +): se elige una billetera de esa moneda si hay
+    var accountId by rememberSaveable { mutableStateOf(initial?.accountId ?: startCurrency?.let { c -> d.accounts.firstOrNull { it.currency == c }?.id } ?: d.accounts.first().id) }
     var toId by rememberSaveable { mutableStateOf(initial?.toAccountId ?: d.accounts.getOrNull(1)?.id) }
-    var currency by rememberSaveable { mutableStateOf(initial?.originalCurrency ?: d.account(accountId)!!.currency) }
+    var currency by rememberSaveable { mutableStateOf(initial?.originalCurrency ?: startCurrency ?: d.account(accountId)!!.currency) }
     var amount by rememberSaveable { mutableStateOf(initial?.amount?.let { trimNum(it) } ?: "") }
+    var caret by rememberSaveable { mutableIntStateOf(-1) }           // posición del cursor en el monto; -1 = al final
+    var convertTo by remember { mutableStateOf<Currency?>(null) }      // moneda elegida con monto ya escrito: ¿convertir?
     var fee by rememberSaveable { mutableStateOf(initial?.fee?.takeIf { it > 0 }?.let { trimNum(it) } ?: "") }
     var percent by rememberSaveable { mutableStateOf("") }
     var calc by rememberSaveable { mutableStateOf(false) }
@@ -73,8 +80,8 @@ fun TxEditor(initial: Transaction?, type0: TxType, autoScan: Boolean = false, on
     var catTouched by rememberSaveable { mutableStateOf(initial != null) } // la categoría elegida a mano no se sugiere encima
     val opened = remember { System.currentTimeMillis() }                  // métrica A/B: tiempo hasta guardar
     val actions = rememberReceiptActions(onDictated = { s ->
-        if (MODERN) {
-            // Modern interpreta el dictado: «20 dólares de comida ayer» → monto, moneda, categoría, fecha y nota
+        if (Feature.SMART.on) {
+            // Registro inteligente interpreta el dictado: «20 dólares de comida ayer» → monto, moneda, categoría, fecha y nota
             val p = VoiceParse.parse(s)
             p.amount?.let { if (amount.isEmpty()) amount = trimNum(it) }
             p.currency?.let { currency = it }
@@ -89,7 +96,7 @@ fun TxEditor(initial: Transaction?, type0: TxType, autoScan: Boolean = false, on
     var autoDone by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(Unit) { if (autoScan && !autoDone) { autoDone = true; actions.camera() } }
     // Modern: categoría sugerida por la nota o el comercio de compras anteriores
-    LaunchedEffect(note) { if (MODERN && !catTouched && type == TxType.EXPENSE) d.suggestCategory(note)?.let { cat = it } }
+    LaunchedEffect(note) { if (Feature.SMART.on && !catTouched && type == TxType.EXPENSE) d.suggestCategory(note)?.let { cat = it } }
 
     val value = if (Calc.isExpression(amount)) Calc.eval(amount) else parseAmount(amount)
     val feeTotal = (parseAmount(fee) ?: 0.0) + (value ?: 0.0) * (parseAmount(percent) ?: 0.0) / 100
@@ -98,11 +105,7 @@ fun TxEditor(initial: Transaction?, type0: TxType, autoScan: Boolean = false, on
     val typeColor = when (type) { TxType.EXPENSE -> Expense; TxType.INCOME -> Income; else -> Brand }
     val acc = d.account(accountId)!!
 
-    fun key(k: String) {
-        fun edit(s: String) = when (k) { "⌫" -> s.dropLast(1); "." -> if (s.takeLastWhile { it.isDigit() || it == '.' }.contains('.')) s else (if (s.isEmpty()) "0." else "$s.")
-            else -> if (k in "+−×÷" && (s.isEmpty() || s.last() in "+−×÷.")) s else s + k }
-        amount = edit(amount)
-    }
+    fun key(k: String) { editAmount(amount, caret, k).let { (a, c) -> amount = a; caret = c } }
     fun save() {
         val v = value ?: return
         val time = if (initial != null && initial.date.take(10) == date.toString()) initial.date else LocalDateTime.of(date, java.time.LocalTime.now().withNano(0)).toString()
@@ -153,7 +156,7 @@ fun TxEditor(initial: Transaction?, type0: TxType, autoScan: Boolean = false, on
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(if (currency == Currency.VES) "Bs" else symbol(currency), style = MaterialTheme.typography.headlineMedium, color = Muted)
                         Spacer(Modifier.width(14.dp))
-                        AutoText(amount.ifEmpty { "0" }, MaterialTheme.typography.displayMedium, typeColor)
+                        AmountCaret(amount, caret, MaterialTheme.typography.displayMedium, typeColor) { caret = it }
                     }
                     val usd = value?.let { Store.usd(it, currency) } ?: 0.0
                     Text(if (Calc.isExpression(amount)) "= ${value?.let(::num) ?: "…"}" else if (currency == Currency.VES) "≈ ${money(usd)}" else "≈ ${money(inDisplay(usd, Currency.VES), Currency.VES)}",
@@ -163,12 +166,12 @@ fun TxEditor(initial: Transaction?, type0: TxType, autoScan: Boolean = false, on
                 Row(Modifier.align(Alignment.CenterHorizontally).padding(vertical = 10.dp).clip(CircleShape).background(Surface1).padding(4.dp)) {
                     Currency.entries.forEach { c ->
                         val on = c == currency
-                        Text(c.name, Modifier.clip(CircleShape).background(if (on) Brand else Color.Transparent).tap(onClick = { currency = c }).padding(horizontal = 14.dp, vertical = 7.dp),
+                        Text(c.name, Modifier.clip(CircleShape).background(if (on) Brand else Color.Transparent).tap(onClick = { if (c != currency && value != null && value > 0 && !Calc.isExpression(amount)) convertTo = c else currency = c }).padding(horizontal = 14.dp, vertical = 7.dp),
                             style = MaterialTheme.typography.labelMedium, color = if (on) Color.White else Muted)
                     }
                 }
                 // Modern: gastos frecuentes a un toque (plantillas)
-                if (MODERN && initial == null && amount.isEmpty() && type == TxType.EXPENSE) {
+                if (Feature.TEMPLATES.on && initial == null && amount.isEmpty() && type == TxType.EXPENSE) {
                     val tpl = remember(d.transactions) { d.templates() }
                     if (tpl.isNotEmpty()) Row(Modifier.fillMaxWidth().padding(bottom = 10.dp).horizontalScroll(androidx.compose.foundation.rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -246,7 +249,7 @@ fun TxEditor(initial: Transaction?, type0: TxType, autoScan: Boolean = false, on
             AnimatedVisibility(calc) {
                 Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf("+", "−", "×", "÷").forEach { op -> Key(op, Modifier.weight(1f), small = true, color = Brand) { key(op) } }
-                    Key("=", Modifier.weight(1f), small = true, color = Brand) { value?.let { amount = trimNum(it) } }
+                    Key("=", Modifier.weight(1f), small = true, color = Brand) { value?.let { amount = trimNum(it); caret = -1 } }
                 }
             }
             Column(Modifier.padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -324,6 +327,12 @@ fun TxEditor(initial: Transaction?, type0: TxType, autoScan: Boolean = false, on
                 haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
             }) { review = null }
         }
+        convertTo?.let { c ->
+            val v = value
+            if (v == null) convertTo = null
+            else ConvertDialog(v, currency, c, onConvert = { amount = trimNum(it); caret = -1; currency = c; convertTo = null },
+                onKeep = { currency = c; convertTo = null }, onDismiss = { convertTo = null })
+        }
         if (confirmDelete && initial != null) Confirm(t("kt_delete_q"), t("kt_cannot_undo"), t("delete"), danger = true, onDismiss = { confirmDelete = false }) {
             Store.deleteTx(initial.id); confirmDelete = false; onDone()
         }
@@ -333,6 +342,59 @@ fun TxEditor(initial: Transaction?, type0: TxType, autoScan: Boolean = false, on
 
 /** Número sin ceros sobrantes para editar en el teclado (12.5, no 12,50). */
 private fun trimNum(v: Double) = if (v % 1.0 == 0.0) v.toLong().toString() else v.toString()
+
+/**
+ * Tecla del teclado del monto aplicada en la posición del cursor ([caret] −1 = al final): lo de la izquierda cambia y lo de
+ * la derecha se conserva. Devuelve el monto nuevo y el cursor nuevo.
+ */
+fun editAmount(amount: String, caret: Int, k: String): Pair<String, Int> {
+    val pos = if (caret < 0 || caret > amount.length) amount.length else caret
+    val left = amount.substring(0, pos); val right = amount.substring(pos)
+    val number = left.takeLastWhile { it.isDigit() || it == '.' } + right.takeWhile { it.isDigit() || it == '.' }
+    val newLeft = when (k) {
+        "⌫" -> left.dropLast(1)
+        "." -> if ('.' in number) left else if (left.isEmpty() || left.last() in "+−×÷") left + "0." else "$left."
+        else -> if (k in "+−×÷" && (left.isEmpty() || left.last() in "+−×÷.")) left else left + k
+    }
+    return newLeft + right to if (caret < 0 || right.isEmpty()) -1 else newLeft.length
+}
+
+/** Cambiar de moneda con un monto ya escrito: convertir con la tasa actual (270 $ → Bs) o solo cambiar la moneda. */
+@Composable
+private fun ConvertDialog(value: Double, from: Currency, to: Currency, onConvert: (Double) -> Unit, onKeep: () -> Unit, onDismiss: () -> Unit) {
+    val converted = Math.round(inDisplay(Store.usd(value, from), to) * 100) / 100.0
+    fun label(v: Double, c: Currency) = "${num(v)} ${if (c == Currency.VES) "Bs" else c.name}"
+    Confirm(t("kt_convert_title"), t("kt_convert_text", label(value, from), label(converted, to)), t("kt_convert_yes", label(converted, to)),
+        onDismiss = onDismiss, content = {
+            TextButton(onClick = onKeep) { Text(t("kt_convert_keep", label(value, to)), color = Brand) }
+        }) { onConvert(converted) }
+}
+
+/**
+ * Monto grande con cursor: tocar una posición del número mueve el cursor ahí (para corregir el principio sin borrar todo).
+ * Se encoge si no cabe, como AutoText.
+ */
+@Composable
+private fun AmountCaret(text: String, caret: Int, style: androidx.compose.ui.text.TextStyle, color: Color, onCaret: (Int) -> Unit) {
+    var scale by remember { mutableFloatStateOf(1f) }
+    var layout by remember { mutableStateOf<androidx.compose.ui.text.TextLayoutResult?>(null) }
+    val pos = if (caret < 0 || caret > text.length) text.length else caret
+    val blink by androidx.compose.animation.core.rememberInfiniteTransition(label = "caret").animateFloat(1f, 0f,
+        androidx.compose.animation.core.infiniteRepeatable(androidx.compose.animation.core.tween(530), androidx.compose.animation.core.RepeatMode.Reverse), label = "blink")
+    Text(text.ifEmpty { "0" },
+        Modifier.pointerInput(text) {
+            detectTapGestures { o -> layout?.let { l -> if (text.isNotEmpty()) { val p = l.getOffsetForPosition(o).coerceIn(0, text.length); onCaret(if (p >= text.length) -1 else p) } } }
+        }.drawWithContent {
+            drawContent()
+            val l = layout
+            if (l != null && text.isNotEmpty()) {
+                val r = l.getCursorRect(pos)
+                drawLine(color.copy(alpha = if (caret < 0) blink * 0.45f else blink), Offset(r.left, r.top + r.height * 0.15f), Offset(r.left, r.bottom - r.height * 0.15f), 3.dp.toPx())
+            }
+        },
+        style = style.copy(fontSize = style.fontSize * scale), color = color, maxLines = 1, softWrap = false,
+        onTextLayout = { layout = it; if (it.hasVisualOverflow && scale > 0.5f) scale *= 0.9f })
+}
 
 @Composable
 private fun Key(k: String, modifier: Modifier, small: Boolean = false, color: Color = Ink, onClick: () -> Unit) {

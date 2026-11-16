@@ -109,7 +109,7 @@ fun AppData.safeToSpend(today: LocalDate = LocalDate.now(), cycle: PayCycle = de
     val daysLeftInMonth = ChronoUnit.DAYS.between(today, today.withDayOfMonth(today.lengthOfMonth())) + 1
     val pace = nextIncome?.let { (ChronoUnit.DAYS.between(today, it).toDouble() / daysLeftInMonth).coerceIn(0.0, 1.0) }
     val env = activeBudgets(month).filter { it.limit > 0 }.map { b ->
-        val monthLeft = (b.limit - spentUsd(b.categoryId, month)).coerceAtLeast(0.0)
+        val monthLeft = (b.limit - spentUsd(b, month)).coerceAtLeast(0.0)
         val periodLeft = if (pace != null) monthLeft * pace else (b.limit * period.share - spentIn(b.categoryId, period.start)).coerceAtLeast(0.0)
         val billsHere = up.filter { it.first.category == b.categoryId }.sumOf { usd(it.first) }
         b to (minOf(periodLeft, monthLeft) - billsHere).coerceAtLeast(0.0)
@@ -142,7 +142,7 @@ fun AppData.todayCards(today: LocalDate = LocalDate.now(), noSpend: Set<String> 
     scheduled.filter { it.type == TxType.EXPENSE }.mapNotNull { s -> day(s.date)?.takeIf { !it.isAfter(today.plusDays(1)) }?.let { s to it } }
         .sortedBy { it.second }.take(2).forEach { (s, d) -> out += TodayCard(CardKind.DUE, scheduled = s, date = d, value = s.amount) }
     upcomingIncomes(today, 3).filter { !it.late }.take(1).forEach { out += TodayCard(CardKind.INCOME, scheduled = it.s, date = it.date, value = it.s.amount) }
-    activeBudgets().filter { it.limit > 0 }.map { it to spentUsd(it.categoryId) }.filter { (b, s) -> s / b.limit >= 0.8 }
+    activeBudgets().filter { it.limit > 0 }.map { it to spentUsd(it) }.filter { (b, s) -> s / b.limit >= 0.8 }
         .sortedByDescending { (b, s) -> s / b.limit }.forEach { (b, s) -> out += TodayCard(CardKind.BUDGET, budget = b, value = b.limit - s) }
     goals.filter { !it.completed && it.targetAmount > 0 && it.savedAmount / it.targetAmount >= 0.9 }
         .forEach { out += TodayCard(CardKind.GOAL, goal = it, value = it.savedAmount / it.targetAmount) }

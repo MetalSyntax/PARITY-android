@@ -90,6 +90,7 @@ private fun App(start: Route) {
     val editing = editingId?.let { id -> Store.data.transactions.firstOrNull { it.id == id } }
     var detail by remember { mutableStateOf<Transaction?>(null) } // tocar una transacción abre la vista detallada, no el editor
     var newType by rememberSaveable { mutableStateOf<TxType?>(null) }
+    var newCurrency by rememberSaveable { mutableStateOf<Currency?>(null) } // pulsación larga en +: empezar en esa moneda
     var scanNew by rememberSaveable { mutableStateOf(false) } // Modern: «Factura» abre el editor directo en la cámara
     var settings by remember { mutableStateOf(false) }
     var tutorial by remember { mutableStateOf<Tutorial?>(null) }
@@ -97,11 +98,11 @@ private fun App(start: Route) {
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     // Modern: presupuesto, metas, pagos, compras y análisis viven dentro de «Plan»; atrás vuelve ahí
-    fun up() = if (MODERN && route in HUB_CHILDREN) Route.HUB else Route.HOME
+    fun up() = if (Feature.NAV.on && route in HUB_CHILDREN) Route.HUB else Route.HOME
     BackHandler(enabled = route != Route.HOME) { route = up() }
     val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
     LaunchedEffect(Unit) {
-        if (MODERN) Store.onGoalReached = { g -> Celebrate.goal = g.name; haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress) }
+        Store.onGoalReached = { g -> if (Feature.CELEBRATE.on) { Celebrate.goal = g.name; haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress) } }
     }
     val nav = remember {
         Nav(go = { route = it }, back = { route = up() }, newTx = { newType = it }, openTx = { detail = it },
@@ -117,7 +118,7 @@ private fun App(start: Route) {
     Scaffold(
         containerColor = Bg,
         snackbarHost = { SnackbarHost(snackbar) { Snackbar(it, containerColor = Surface2, contentColor = Ink, shape = MaterialTheme.shapes.medium) } },
-        bottomBar = { BottomBar(route, { route = it }) { newType = TxType.EXPENSE } },
+        bottomBar = { BottomBar(route, { route = it }, onCurrency = { c -> newCurrency = c; newType = TxType.EXPENSE }) { newType = TxType.EXPENSE } },
     ) { pad ->
         // transición entre vistas: entra desde la derecha con fundido (animate-in slide-in-from-right de la web)
         AnimatedContent(route, Modifier.padding(pad).statusBarsPadding().fillMaxSize(), label = "route",
@@ -144,16 +145,17 @@ private fun App(start: Route) {
         }, onClose = { tutorial = null })
     }
     detail?.let { tx -> TxDetail(tx, onEdit = { detail = null; editingId = it.id }, onClose = { detail = null }) }
-    if (editing != null || newType != null) TxEditor(editing, newType ?: TxType.EXPENSE, autoScan = scanNew) { editingId = null; newType = null; scanNew = false }
-    if (MODERN) Confetti()
+    if (editing != null || newType != null) TxEditor(editing, newType ?: TxType.EXPENSE, autoScan = scanNew, startCurrency = newCurrency) { editingId = null; newType = null; scanNew = false; newCurrency = null }
+    if (Feature.CELEBRATE.on) Confetti()
     if (settings) SettingsSheet(nav) { settings = false }
 }
 
 /** Barra inferior de la web: Inicio + 3 favoritos, con el botón + central elevado. */
 @Composable
-private fun BottomBar(route: Route, go: (Route) -> Unit, onAdd: () -> Unit) {
+private fun BottomBar(route: Route, go: (Route) -> Unit, onCurrency: (Currency) -> Unit, onAdd: () -> Unit) {
+    var pickCurrency by remember { mutableStateOf(false) }
     // Modern: navegación fija y simple (sin favoritos); Legacy: Inicio + 3 favoritos como la web
-    val items = if (MODERN) listOf(Route.HOME, Route.TX, Route.HUB, Route.WALLETS) else listOf(Route.HOME) + Prefs.favorites.filter { it != Route.HOME }.take(3)
+    val items = if (Feature.NAV.on) listOf(Route.HOME, Route.TX, Route.HUB, Route.WALLETS) else listOf(Route.HOME) + Prefs.favorites.filter { it != Route.HOME }.take(3)
     // un solo tamaño de letra para toda la barra: baja hasta que la etiqueta más larga entre sin partirse
     var scale by remember(items) { mutableFloatStateOf(1f) }
     Box(Modifier.fillMaxWidth()) {
@@ -161,14 +163,24 @@ private fun BottomBar(route: Route, go: (Route) -> Unit, onAdd: () -> Unit) {
             Row(Modifier.fillMaxWidth().navigationBarsPadding().height(64.dp)) {
                 items.forEachIndexed { i, r ->
                     if (i == 2) Spacer(Modifier.width(76.dp))
-                    NavItem(r, route == r || (MODERN && r == Route.HUB && route in HUB_CHILDREN), Modifier.weight(1f), scale, onOverflow = { if (scale > 0.6f) scale *= 0.94f }) { go(r) }
+                    NavItem(r, route == r || (Feature.NAV.on && r == Route.HUB && route in HUB_CHILDREN), Modifier.weight(1f), scale, onOverflow = { if (scale > 0.6f) scale *= 0.94f }) { go(r) }
                 }
                 if (items.size < 3) Spacer(Modifier.width(76.dp).weight(1f))
             }
         }
-        Box(Modifier.align(Alignment.TopCenter).size(64.dp).shadow(16.dp, CircleShape, spotColor = Brand).clip(CircleShape).background(Brand).tap(onClick = onAdd),
-            contentAlignment = Alignment.Center) {
-            Icon(Icons.Outlined.Add, t("kt_new_tx"), tint = Color.White, modifier = Modifier.size(32.dp))
+        // tocar = nueva transacción; mantener = elegir antes la moneda (USD, Bs, EUR, USDT)
+        Box(Modifier.align(Alignment.TopCenter)) {
+            Box(Modifier.size(64.dp).shadow(16.dp, CircleShape, spotColor = Brand).clip(CircleShape).background(Brand).tap(onLongClick = { pickCurrency = true }, onClick = onAdd),
+                contentAlignment = Alignment.Center) {
+                Icon(Icons.Outlined.Add, t("kt_new_tx"), tint = Color.White, modifier = Modifier.size(32.dp))
+            }
+            DropdownMenu(pickCurrency, { pickCurrency = false }, Modifier.background(Surface2)) {
+                Text(t("kt_new_tx_in"), Modifier.padding(horizontal = 16.dp, vertical = 6.dp), style = MaterialTheme.typography.labelMedium, color = Muted)
+                Currency.entries.forEach { c ->
+                    DropdownMenuItem(text = { Text(if (c == Currency.VES) "Bs · VES" else "${symbol(c)} · ${c.name}", color = currencyColor(c)) },
+                        onClick = { pickCurrency = false; onCurrency(c) })
+                }
+            }
         }
     }
 }
