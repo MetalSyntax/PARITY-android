@@ -543,9 +543,9 @@ fun ProfileScreen(nav: Nav) {
             }
         }
         item {
-            SettingsGroup(t("legalNotices"), Icons.Outlined.Balance) {
-                SettingRow(t("termsAndConditions"), t("termsSubtitle"), icon = Icons.Outlined.Description, onClick = { legal = "terms" }) { Chevron() }
-                SettingRow(t("privacyPolicy"), t("privacySubtitle"), icon = Icons.Outlined.VerifiedUser, tint = Income, onClick = { legal = "privacy" }) { Chevron() }
+            SettingsGroup(t("legalNotices"), Icons.Outlined.Gavel) {
+                SettingRow(t("privacyPolicy"), t("privacySubtitle"), icon = Icons.Outlined.Policy, tint = Income, onClick = { legal = "privacy" }) { Chevron() }
+                SettingRow(t("termsAndConditions"), t("termsSubtitle"), icon = Icons.Outlined.Gavel, onClick = { legal = "terms" }) { Chevron() }
             }
         }
         item {
@@ -637,14 +637,23 @@ private fun LegalSheet(kind: String, onDismiss: () -> Unit) {
     val doc = remember(kind, I18n.lang) {
         JSONObject(ctx.assets.open("legal.json").bufferedReader().use { it.readText() }).getJSONObject(kind).let { it.optJSONObject(I18n.lang) ?: it.getJSONObject("en") }
     }
+    val icons = if (kind == "terms") listOf(Icons.Outlined.CheckCircle, Icons.Outlined.Info, Icons.Outlined.WarningAmber, Icons.Outlined.CurrencyExchange,
+        Icons.Outlined.Storage, Icons.Outlined.CloudUpload, Icons.Outlined.GppMaybe, Icons.Outlined.Gavel, Icons.Outlined.Extension, Icons.Outlined.Update,
+        Icons.Outlined.Public, Icons.Outlined.MailOutline)
+    else listOf(Icons.Outlined.VisibilityOff, Icons.Outlined.Storage, Icons.Outlined.CurrencyExchange, Icons.Outlined.CloudUpload, Icons.Outlined.Notifications,
+        Icons.Outlined.CloudOff, Icons.Outlined.Extension, Icons.Outlined.DeleteForever, Icons.Outlined.ChildCare, Icons.Outlined.Update, Icons.Outlined.MailOutline)
     TitledSheet(doc.getString("title"), doc.optString("lastUpdated"), onDismiss) {
         val secs = doc.getJSONArray("sections")
+        Spacer(Modifier.height(8.dp))
         for (i in 0 until secs.length()) {
             val s = secs.getJSONObject(i)
-            Spacer(Modifier.height(16.dp))
-            Text(s.getString("heading"), style = MaterialTheme.typography.titleSmall, color = Ink)
-            Spacer(Modifier.height(4.dp))
-            Text(s.getString("body"), style = MaterialTheme.typography.bodyMedium, color = Muted)
+            Row(Modifier.padding(vertical = 8.dp)) {
+                Bubble(icons.getOrElse(i) { Icons.Outlined.Shield }, if (kind == "terms") Brand else Income, 36.dp); Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(s.getString("heading"), style = MaterialTheme.typography.titleSmall, color = Ink)
+                    Text(s.getString("body"), style = MaterialTheme.typography.bodySmall, color = Muted)
+                }
+            }
         }
     }
 }
