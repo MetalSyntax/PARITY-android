@@ -64,10 +64,13 @@ fun PinPad(title: String, subtitle: String, error: String? = null, length: Int =
 
 /** Huella / rostro con BiometricPrompt (mismo enfoque que YiSecure). Solo biometría: el respaldo es el PIN de la app. */
 object Biometric {
-    private const val AUTH = androidx.biometric.BiometricManager.Authenticators.BIOMETRIC_WEAK
+    private const val AUTH = androidx.biometric.BiometricManager.Authenticators.BIOMETRIC_STRONG
 
     fun available(ctx: android.content.Context) =
         androidx.biometric.BiometricManager.from(ctx).canAuthenticate(AUTH) == androidx.biometric.BiometricManager.BIOMETRIC_SUCCESS
+
+    fun hasOnlyWeak(ctx: android.content.Context) = !available(ctx) &&
+        androidx.biometric.BiometricManager.from(ctx).canAuthenticate(androidx.biometric.BiometricManager.Authenticators.BIOMETRIC_WEAK) == androidx.biometric.BiometricManager.BIOMETRIC_SUCCESS
 
     fun prompt(act: androidx.fragment.app.FragmentActivity, onOk: () -> Unit) {
         androidx.biometric.BiometricPrompt(act, androidx.core.content.ContextCompat.getMainExecutor(act),
@@ -78,14 +81,20 @@ object Biometric {
     }
 }
 
-/** Pantalla de bloqueo a pantalla completa: huella (si está activa) y PIN. */
+/** La FragmentActivity detrás del contexto: en un Dialog o una hoja el LocalContext es un ContextThemeWrapper. */
+fun android.content.Context.findFragmentActivity(): androidx.fragment.app.FragmentActivity? =
+    generateSequence(this) { (it as? android.content.ContextWrapper)?.baseContext }
+        .filterIsInstance<androidx.fragment.app.FragmentActivity>().firstOrNull()
+
+/** Pantalla de bloqueo a pantalla completa: huella (si está activa) y PIN. [resumed] = app en primer plano. */
 @Composable
-fun LockScreen() {
+fun LockScreen(resumed: Boolean = true) {
     var error by remember { mutableStateOf<String?>(null) }
-    val act = androidx.compose.ui.platform.LocalContext.current as androidx.fragment.app.FragmentActivity
-    val bio = Pin.biometric && Biometric.available(act)
-    val ask = { Biometric.prompt(act) { Pin.locked = false } }
-    LaunchedEffect(Unit) { if (bio) ask() } // al abrir, la huella aparece sola
+    val act = androidx.compose.ui.platform.LocalContext.current.findFragmentActivity()
+    val bio = act != null && Pin.biometric && Biometric.available(act)
+    val ask: () -> Unit = { act?.let { Biometric.prompt(it) { Pin.locked = false } }; Unit }
+    // la huella aparece sola al volver a primer plano bloqueado (pedirla en segundo plano no funciona)
+    LaunchedEffect(resumed) { if (resumed && bio) ask() }
     Box(Modifier.fillMaxSize().background(Bg).systemBarsPadding(), contentAlignment = Alignment.Center) {
         PinPad(t("kt_enter_pin"), if (bio) t("kt_enter_pin_or_bio") else t("kt_enter_pin_desc"), error, onBiometric = if (bio) ask else null) { p ->
             error = if (Pin.check(p)) null else Pin.waitSeconds().let { s -> if (s > 0) t("kt_pin_wait", s) else t("kt_pin_wrong") }

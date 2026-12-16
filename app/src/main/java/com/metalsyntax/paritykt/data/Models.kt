@@ -37,6 +37,7 @@ data class Transaction(
     val normalizedAmountUSD: Double, val type: TxType, val category: String, val accountId: String,
     val toAccountId: String? = null, val note: String = "", val date: String, val fee: Double? = null,
     val scheduledId: String? = null, val updatedAt: String = nowIso(), val extra: JSONObject = JSONObject(),
+    val receiptFile: String? = null,
 )
 
 data class ScheduledPayment(
@@ -54,9 +55,41 @@ data class Budget(val categoryId: String, val limit: Double, val month: String? 
     val shownCategory get() = customName?.let { Category(categoryId, it, extra.optString("customIcon").ifBlank { "box" }) } ?: category(categoryId)
 }
 
+data class GoalContribution(
+    val id: String = newId(),
+    val accountId: String,
+    val amount: Double,
+    val originalCurrency: Currency = Currency.USD,
+    val exchangeRate: Double = 0.0,
+    val euroRate: Double? = null,
+    val normalizedAmountUSD: Double,
+    val date: String = nowIso(),
+    val transactionId: String? = null,
+    val note: String? = null,
+    val extra: JSONObject = JSONObject(),
+)
+
+data class GoalReturn(
+    val id: String = newId(),
+    val contributionId: String? = null,
+    val fromAccountId: String? = null,
+    val toAccountId: String,
+    val amount: Double,
+    val originalCurrency: Currency = Currency.USD,
+    val exchangeRate: Double = 0.0,
+    val euroRate: Double? = null,
+    val normalizedAmountUSD: Double,
+    val date: String = nowIso(),
+    val transactionId: String? = null,
+    val note: String? = null,
+    val extra: JSONObject = JSONObject(),
+)
+
 data class Goal(
     val id: String = newId(), val name: String, val targetAmount: Double, val savedAmount: Double = 0.0, val deadline: String,
     val icon: String = "flag", val color: String = "#00897B", val completed: Boolean = false, val updatedAt: String = nowIso(),
+    val contributions: List<GoalContribution> = emptyList(),
+    val returns: List<GoalReturn> = emptyList(),
     val extra: JSONObject = JSONObject(),
 )
 
@@ -74,13 +107,25 @@ data class ShoppingList(
 data class UserProfile(val id: String = newId(), val name: String = "", val language: String = "es", val updatedAt: String = nowIso(), val extra: JSONObject = JSONObject())
 
 /** Tasas en bolívares: VES por 1 USD (oficial BCV) y VES por 1 EUR. USDT se toma 1:1 con USD. */
-/** [usd]/[eur] = tasa en uso; [bcvUsd]/[bcvEur] oficial; [usdPar]/[eurPar] paralela (Dev); [parallel] = usar la paralela. */
+/** [usd]/[eur] = tasa en uso; [bcvUsd]/[bcvEur] oficial; [usdPar]/[eurPar] paralela (Dev); [parallel] = usar la paralela.
+ *  [p2pUsd] = Binance P2P (Bs por 1 USDT, mediana de anuncios reales; respaldo: [usdPar]). */
 data class Rates(val usd: Double = 0.0, val eur: Double = 0.0, val updatedAt: String? = null, val manual: Boolean = false,
-                 val bcvUsd: Double = usd, val bcvEur: Double = eur, val usdPar: Double = 0.0, val eurPar: Double = 0.0, val parallel: Boolean = false) {
-    fun toUsd(amount: Double, c: Currency): Double = when (c) {
-        Currency.USD, Currency.USDT -> amount
-        Currency.VES -> if (usd > 0) amount / usd else 0.0
-        Currency.EUR -> if (usd > 0 && eur > 0) amount * eur / usd else amount
+                 val bcvUsd: Double = usd, val bcvEur: Double = eur, val usdPar: Double = 0.0, val eurPar: Double = 0.0, val parallel: Boolean = false,
+                 val p2pUsd: Double = 0.0) {
+    /** Brecha % del P2P frente al BCV (null si falta alguna de las dos). */
+    val gapPct: Double? get() = if (p2pUsd > 0 && bcvUsd > 0) (p2pUsd - bcvUsd) / bcvUsd * 100 else null
+    /** P2P usable: Binance real o, si no hubo respuesta, la paralela de DolarAPI. */
+    val p2pUsdEff get() = if (p2pUsd > 0) p2pUsd else usdPar
+    /** Promedio BCV + P2P (el de La Mandarina). */
+    val avgUsd: Double get() = if (p2pUsdEff > 0 && bcvUsd > 0) (p2pUsdEff + bcvUsd) / 2 else usd
+    fun toUsd(amount: Double, c: Currency): Double {
+        if (!amount.isFinite()) return 0.0
+        val res = when (c) {
+            Currency.USD, Currency.USDT -> amount
+            Currency.VES -> if (usd > 0) amount / usd else 0.0
+            Currency.EUR -> if (usd > 0 && eur > 0) amount * eur / usd else amount
+        }
+        return if (res.isFinite()) res else 0.0
     }
     /** Tasa que se guarda en la transacción (VES por USD, como la web). */
     fun snapshot() = usd
@@ -131,16 +176,18 @@ object Json {
         .put("icon", a.icon).apply { a.color?.let { put("color", it) }; a.payrollClient?.let { put("payrollClient", it) } }.put("updatedAt", a.updatedAt)
 
     private val TX_KEYS = arrayOf("id", "amount", "originalCurrency", "exchangeRate", "normalizedAmountUSD", "type", "category", "accountId",
-        "toAccountId", "note", "date", "fee", "scheduledId", "updatedAt")
+        "toAccountId", "note", "date", "fee", "scheduledId", "updatedAt", "receiptFile")
 
     fun tx(o: JSONObject) = Transaction(o.getString("id"), o.optDouble("amount", 0.0), cur(o.str("originalCurrency")), o.optDouble("exchangeRate", 0.0),
         o.optDouble("normalizedAmountUSD", 0.0), txType(o.str("type")), o.optString("category", "other"), o.optString("accountId"), o.str("toAccountId"),
-        o.optString("note", ""), o.optString("date"), o.dbl("fee"), o.str("scheduledId"), o.str("updatedAt") ?: o.optString("date"), rest(o, *TX_KEYS))
+        o.optString("note", ""), o.optString("date"), o.dbl("fee"), o.str("scheduledId"), o.str("updatedAt") ?: o.optString("date"), rest(o, *TX_KEYS),
+        o.str("receiptFile"))
 
     fun tx(t: Transaction) = base(t.extra).put("id", t.id).put("amount", t.amount).put("originalCurrency", t.originalCurrency.name)
         .put("exchangeRate", t.exchangeRate).put("normalizedAmountUSD", t.normalizedAmountUSD).put("type", t.type.name).put("category", t.category)
         .put("accountId", t.accountId).put("note", t.note).put("date", t.date).put("updatedAt", t.updatedAt).apply {
             t.toAccountId?.let { put("toAccountId", it) }; t.fee?.let { put("fee", it) }; t.scheduledId?.let { put("scheduledId", it) }
+            t.receiptFile?.let { put("receiptFile", it) }
         }
 
     fun scheduled(o: JSONObject) = ScheduledPayment(o.getString("id"), o.optString("name"), o.optDouble("amount", 0.0), cur(o.str("currency")),
@@ -157,12 +204,72 @@ object Json {
 
     fun budget(b: Budget) = base(b.extra).put("categoryId", b.categoryId).put("limit", b.limit).put("updatedAt", b.updatedAt).apply { b.month?.let { put("month", it) } }
 
-    fun goal(o: JSONObject) = Goal(o.getString("id"), o.optString("name"), o.optDouble("targetAmount", 0.0), o.optDouble("savedAmount", 0.0),
-        o.optString("deadline"), o.optString("icon", "flag"), o.optString("color", "#00897B"), o.optBoolean("completed"), o.str("updatedAt") ?: "",
-        rest(o, "id", "name", "targetAmount", "savedAmount", "deadline", "icon", "color", "completed", "updatedAt"))
+    private fun goalContribution(o: JSONObject) = GoalContribution(
+        id = o.optString("id", newId()),
+        accountId = o.optString("accountId"),
+        amount = o.optDouble("amount", 0.0),
+        originalCurrency = cur(o.str("originalCurrency")),
+        exchangeRate = o.optDouble("exchangeRate", 0.0),
+        euroRate = o.dbl("euroRate"),
+        normalizedAmountUSD = o.optDouble("normalizedAmountUSD", 0.0),
+        date = o.optString("date", nowIso()),
+        transactionId = o.str("transactionId"),
+        note = o.str("note"),
+        extra = rest(o, "id", "accountId", "amount", "originalCurrency", "exchangeRate", "euroRate", "normalizedAmountUSD", "date", "transactionId", "note"),
+    )
+
+    private fun goalContribution(c: GoalContribution) = base(c.extra)
+        .put("id", c.id).put("accountId", c.accountId).put("amount", c.amount)
+        .put("originalCurrency", c.originalCurrency.name).put("exchangeRate", c.exchangeRate)
+        .put("normalizedAmountUSD", c.normalizedAmountUSD).put("date", c.date)
+        .apply {
+            c.euroRate?.let { put("euroRate", it) }
+            c.transactionId?.let { put("transactionId", it) }
+            c.note?.let { put("note", it) }
+        }
+
+    private fun goalReturn(o: JSONObject) = GoalReturn(
+        id = o.optString("id", newId()),
+        contributionId = o.str("contributionId"),
+        fromAccountId = o.str("fromAccountId"),
+        toAccountId = o.optString("toAccountId"),
+        amount = o.optDouble("amount", 0.0),
+        originalCurrency = cur(o.str("originalCurrency")),
+        exchangeRate = o.optDouble("exchangeRate", 0.0),
+        euroRate = o.dbl("euroRate"),
+        normalizedAmountUSD = o.optDouble("normalizedAmountUSD", 0.0),
+        date = o.optString("date", nowIso()),
+        transactionId = o.str("transactionId"),
+        note = o.str("note"),
+        extra = rest(o, "id", "contributionId", "fromAccountId", "toAccountId", "amount", "originalCurrency", "exchangeRate", "euroRate", "normalizedAmountUSD", "date", "transactionId", "note"),
+    )
+
+    private fun goalReturn(r: GoalReturn) = base(r.extra)
+        .put("id", r.id).put("toAccountId", r.toAccountId).put("amount", r.amount)
+        .put("originalCurrency", r.originalCurrency.name).put("exchangeRate", r.exchangeRate)
+        .put("normalizedAmountUSD", r.normalizedAmountUSD).put("date", r.date)
+        .apply {
+            r.contributionId?.let { put("contributionId", it) }
+            r.fromAccountId?.let { put("fromAccountId", it) }
+            r.euroRate?.let { put("euroRate", it) }
+            r.transactionId?.let { put("transactionId", it) }
+            r.note?.let { put("note", it) }
+        }
+
+    fun goal(o: JSONObject) = Goal(
+        id = o.getString("id"), name = o.optString("name"), targetAmount = o.optDouble("targetAmount", 0.0),
+        savedAmount = o.optDouble("savedAmount", 0.0), deadline = o.optString("deadline"),
+        icon = o.optString("icon", "flag"), color = o.optString("color", "#00897B"),
+        completed = o.optBoolean("completed"), updatedAt = o.str("updatedAt") ?: "",
+        contributions = o.optJSONArray("contributions")?.let { a -> (0 until a.length()).mapNotNull { a.optJSONObject(it)?.let(::goalContribution) } }.orEmpty(),
+        returns = o.optJSONArray("returns")?.let { a -> (0 until a.length()).mapNotNull { a.optJSONObject(it)?.let(::goalReturn) } }.orEmpty(),
+        extra = rest(o, "id", "name", "targetAmount", "savedAmount", "deadline", "icon", "color", "completed", "updatedAt", "contributions", "returns"),
+    )
 
     fun goal(g: Goal) = base(g.extra).put("id", g.id).put("name", g.name).put("targetAmount", g.targetAmount).put("savedAmount", g.savedAmount)
         .put("deadline", g.deadline).put("icon", g.icon).put("color", g.color).put("completed", g.completed).put("updatedAt", g.updatedAt)
+        .put("contributions", JSONArray(g.contributions.map(::goalContribution)))
+        .apply { if (g.returns.isNotEmpty()) put("returns", JSONArray(g.returns.map(::goalReturn))) }
 
     private fun item(o: JSONObject) = ShoppingItem(o.getString("id"), o.optString("name"), o.optString("quantity", "1"), o.optBoolean("completed"),
         o.dbl("price"), o.str("currency")?.let(::cur), rest(o, "id", "name", "quantity", "completed", "price", "currency"))

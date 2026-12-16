@@ -11,8 +11,8 @@ android {
         applicationId = "com.metalsyntax.paritykt" // distinto de la Parity actual: conviven en el teléfono
         minSdk = 26
         targetSdk = 34
-        versionCode = 13
-        versionName = "0.7.1"
+        versionCode = 16
+        versionName = "0.8.1"
         // una sola app: lo que era Parity Modern ahora son funciones que se encienden en Perfil → Funciones
         resValue("string", "app_name", "Parity")
     }
@@ -42,6 +42,8 @@ dependencies {
     // Google Drive (alcance drive.file, mismo que la web): token OAuth con la cuenta del teléfono
     implementation("com.google.android.gms:play-services-auth:21.0.0")
     implementation("androidx.biometric:biometric:1.1.0") // huella / rostro, como YiSecure
+    implementation("androidx.glance:glance-appwidget:1.1.1") // widget de tasas en la pantalla de inicio
+    implementation("androidx.work:work-runtime-ktx:2.9.0") // aviso de cambio de tasa BCV en segundo plano
     // OCR de facturas 100 % en el teléfono: modelo neuronal de ML Kit empaquetado en el APK (no usa Google Play ni internet)
     implementation("com.google.mlkit:text-recognition:16.0.1")
     testImplementation("junit:junit:4.13.2")

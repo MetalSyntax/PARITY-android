@@ -213,4 +213,54 @@ class StoreTest {
         Store.merge(web); Store.deleteList("L1"); Store.merge(web)
         assertTrue(Store.data.lists.isEmpty())
     }
+
+    @Test fun goalContributionAndReturnPreserveFullTraceability() {
+        val g = Goal(name = "Viaje", targetAmount = 100.0, deadline = "2027-01-01")
+        Store.saveGoal(g)
+
+        // Aporte desde cuenta en Bs (400 Bs a 40 Bs/$ = 10 USD)
+        assertTrue(Store.contributeToGoal(g.id, ves.id, 400.0, "Primer aporte"))
+        assertEquals(3600.0, bal(ves), 1e-9)
+        var savedGoal = Store.data.goals.single { it.id == g.id }
+        assertEquals(10.0, savedGoal.savedAmount, 1e-9)
+        assertEquals(1, savedGoal.contributions.size)
+        val c1 = savedGoal.contributions.single()
+        assertEquals(ves.id, c1.accountId)
+        assertEquals(400.0, c1.amount, 1e-9)
+        assertTrue(c1.transactionId != null)
+        assertEquals(TxType.EXPENSE, Store.data.transactions.single { it.id == c1.transactionId }.type)
+
+        // Devolver el aporte hacia otra billetera (USD): 400 Bs -> 10 USD
+        assertTrue(Store.returnGoalContribution(g.id, c1.id, usd.id))
+        assertEquals(110.0, bal(usd), 1e-9)
+        savedGoal = Store.data.goals.single { it.id == g.id }
+        assertEquals(0.0, savedGoal.savedAmount, 1e-9)
+        assertTrue(savedGoal.contributions.isEmpty())
+        assertEquals(1, savedGoal.returns.size)
+        val r1 = savedGoal.returns.single()
+        assertEquals(ves.id, r1.fromAccountId)
+        assertEquals(usd.id, r1.toAccountId)
+        assertEquals(10.0, r1.amount, 1e-9)
+        assertEquals(TxType.INCOME, Store.data.transactions.single { it.id == r1.transactionId }.type)
+
+        // Aporte que completa la meta y retiro parcial
+        assertTrue(Store.contributeToGoal(g.id, usd.id, 100.0))
+        savedGoal = Store.data.goals.single { it.id == g.id }
+        assertTrue(savedGoal.completed)
+        assertEquals(10.0, bal(usd), 1e-9)
+
+        assertTrue(Store.withdrawFromGoal(g.id, usd.id, 25.0, "Emergencia"))
+        savedGoal = Store.data.goals.single { it.id == g.id }
+        assertFalse(savedGoal.completed)
+        assertEquals(75.0, savedGoal.savedAmount, 1e-9)
+        assertEquals(35.0, bal(usd), 1e-9)
+        assertEquals(2, savedGoal.returns.size)
+
+        // Round-trip JSON conserva aportes y retiros
+        val decoded = Store.decode(Store.encode(Store.data)).goals.single { it.id == g.id }
+        assertEquals(1, decoded.contributions.size)
+        assertEquals(2, decoded.returns.size)
+        assertEquals(ves.id, decoded.returns.first().fromAccountId)
+        assertEquals(usd.id, decoded.returns.first().toAccountId)
+    }
 }

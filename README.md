@@ -36,9 +36,13 @@ Construida bajo una rigurosa filosofía **Local-First & Zero-Knowledge**, la apl
 - **Inicio (Dashboard):** Visión panorámica del patrimonio neto consolidado, flujo neto de ingresos frente a egresos y quema diaria de dinero (*burn rate*).
 - **Movimientos (Transacciones CRUD):** Registro exhaustivo de ingresos, gastos y transferencias con soporte para categorías, notas, comprobantes/recibos y etiquetas fiscales (`NEUTRAL`, etc.).
 - **Planificados (Compromisos Recurrentes):** Control de pagos periódicos (alquiler, suscripciones, nómina), avance automático de fechas y notificaciones de vencimiento con el sistema de recordatorios (`Reminders`).
-- **Presupuestos y Metas de Ahorro:** Definición de límites mensuales de gasto por categoría con control visual del ritmo de consumo y seguimiento de metas de ahorro con hitos y aportes.
-- **Billeteras y Cuentas:** Monitoreo de balances en múltiples cuentas (efectivo, bancos nacionales, Zelle, Binance, PayPal, etc.) acompañadas de iconos vectoriales de marca.
+- **Presupuestos y Metas de Ahorro:** Definición de límites mensuales de gasto por categoría con control visual del ritmo de consumo y seguimiento de metas de ahorro con hitos, aportes y retiros con traza en movimientos.
+- **Billeteras y Cuentas:** Monitoreo de balances en múltiples cuentas (efectivo, bancos nacionales, Zelle, Binance, PayPal, etc.) acompañadas de iconos vectoriales de marca, con reordenamiento por arrastre.
 - **Lista de Compras Interactiva:** Planificador de compras con reordenamiento intuitivo mediante arrastrar y soltar (*drag & drop*), marcado de artículos y edición rápida.
+- **Herramientas de calle:** «Cuenta Real» (subtotal, IVA, servicio, propina, IGTF y división entre personas) y «Pago Mixto» (parte a tasa BCV + resto a P2P/USDT), conectadas a las cuentas: registran el gasto al instante.
+- **Widget de tasas:** USD y EUR oficiales BCV y USDT P2P con su brecha en la pantalla de inicio de Android (Jetpack Glance), con acceso rápido a registrar un gasto.
+- **Alertas de tasa BCV:** revisión cada 6 horas en segundo plano (WorkManager) que notifica solo cuando la tasa oficial cambia; se activa en Ajustes → Tasas.
+- **Facturas con OCR en el teléfono:** digitalización de recibos 100 % en el dispositivo (ML Kit empaquetado en el APK, sin internet ni Google Play); la imagen se guarda como archivo separado y los datos leídos quedan junto a la transacción.
 
 ### 🔄 Sincronización e Interoperabilidad Total con Parity Web
 Parity Android comparte el 100% de la especificación de datos de Parity Web (`packages/core/src/types.ts`). Los archivos de respaldo y sincronización son compatibles de forma bidireccional:
@@ -51,9 +55,10 @@ Parity Android comparte el 100% de la especificación de datos de Parity Web (`p
    - **Conservación de Metadatos:** Campos adicionales generados por la versión web que el cliente móvil no utilice directamente se conservan intactos en cada ciclo de guardado/mezcla (*round-trip*).
 
 ### 🛡️ Privacidad, Seguridad y Rendimiento
-- **Almacenamiento Local sin Sobrecostes:** Persistencia directa y ultrarrápida en JSON estructurado, sin pesadas capas ORM como Room ni recolección de datos en segundo plano.
+- **Almacenamiento Local Cifrado:** `parity.json` se guarda cifrado en reposo con AES-256-GCM (clave de datos envuelta por una clave del Android Keystore; los respaldos exportados siguen en JSON plano, compatibles con la web). Las imágenes de recibos viven como JPEG independientes para mantener el archivo ligero. Sin capas ORM como Room.
 - **Biometría Nativa:** Desbloqueo mediante huella dactilar o reconocimiento facial mediante `androidx.biometric`.
-- **Protección por PIN:** Bloqueo de 4 dígitos con opción de bloqueo automático inmediato al cerrar o enviar la app a segundo plano.
+- **Protección por PIN:** Bloqueo de 4 dígitos con opción de bloqueo automático inmediato al cerrar o enviar la app a segundo plano. Al desbloquear se vuelve exactamente a la vista, el detalle o el editor que quedó abierto (con su borrador): el bloqueo es una capa sobre la app viva, no la reinicia. La escritura de datos se vacía a disco al salir, antes de bloquear.
+- **Ventana segura:** con la app bloqueada o en segundo plano, el contenido no aparece en Recientes ni en capturas (`FLAG_SECURE`).
 - **Modo Privacidad:** Ocultamiento instantáneo de cifras y balances sensibles (`••••••`) para operar con discreción en espacios públicos.
 - **Internacionalización (i18n):** Interfaz disponible en Español, Inglés y Portugués.
 
@@ -69,6 +74,8 @@ Parity Android comparte el 100% de la especificación de datos de Parity Web (`p
 | **Tipografía** | Inter (`res/font/inter.ttf`) |
 | **Seguridad / Biometría** | `androidx.biometric:biometric:1.1.0` |
 | **Autenticación Cloud** | `com.google.android.gms:play-services-auth:21.0.0` (OAuth Drive) |
+| **Widget / Alertas** | `androidx.glance:glance-appwidget:1.1.1` (widget de tasas) · `androidx.work:work-runtime-ktx:2.9.0` (alerta de tasa BCV) |
+| **OCR en el dispositivo** | `com.google.mlkit:text-recognition:16.0.1` (facturas, sin internet) |
 | **Compatibilidad** | Min SDK 26 (Android 8.0 Oreo) · Target SDK 34 (Android 14) |
 | **Testing** | JUnit 4 + org.json |
 | **Build System** | Gradle 8.2 (Kotlin DSL `.kts`) |
@@ -80,13 +87,17 @@ Parity Android comparte el 100% de la especificación de datos de Parity Web (`p
 ```text
 app/src/main/java/com/metalsyntax/paritykt/
 ├── MainActivity.kt          # Actividad principal, enrutamiento, ciclo de vida y Edge-to-Edge
+├── RateAlerts.kt            # Alerta en segundo plano (WorkManager) cuando cambia la tasa BCV
+├── RatesWidget.kt           # Widget de tasas en la pantalla de inicio (Jetpack Glance)
 ├── Reminders.kt             # Alarmas y programación de recordatorios de pagos planificados
 ├── data/
 │   ├── Calc.kt              # Motores de conversión de divisas, redondeos y cálculos
 │   ├── I18n.kt              # Carga y resolución de cadenas multilingües
+│   ├── Invoice.kt           # Datos de factura digitalizada y su parser OCR
 │   ├── Models.kt            # Modelos de dominio (Account, Transaction, Goal, Budget, etc.)
 │   ├── Store.kt             # Fuente única de verdad (Single Source of Truth), codificación y merge
-│   └── Vault.kt             # Control de accesos y utilidades de almacenamiento
+│   ├── Street.kt            # Cálculos de herramientas de calle (cuenta real, pago mixto, brecha)
+│   └── Vault.kt             # Cifrado en reposo (AES-GCM/Keystore) y PIN de la app
 ├── sync/
 │   ├── AutoDrive.kt         # Orquestador reactivo de sincronización en segundo plano con Drive
 │   └── Sync.kt              # Operaciones de red REST de Drive, SAF y copias automáticas
@@ -97,9 +108,11 @@ app/src/main/java/com/metalsyntax/paritykt/
     ├── More.kt              # Menú y opciones adicionales
     ├── Onboarding.kt        # Flujo de bienvenida y configuración inicial
     ├── Planning.kt          # Presupuestos, Metas y Pagos planificados
+    ├── Receipts.kt          # Escaneo OCR de facturas, revisión y acciones de cámara/galería/dictado
     ├── Security.kt          # Pantalla de bloqueo biométrico y teclado PIN
+    ├── StreetTools.kt       # Hojas de Cuenta Real y Pago Mixto conectadas a las cuentas
     ├── Theme.kt             # Paleta de colores, tipografías y tema oscuro/claro
-    ├── Transactions.kt      # Listado y filtros de movimientos
+    ├── Transactions.kt      # Listado y filtros de movimientos (vista y scroll se conservan)
     ├── Tutorials.kt         # Guías y recorridos paso a paso
     └── TxEditor.kt          # Modal y formulario de creación/edición de transacciones
 ```
@@ -125,6 +138,9 @@ app/src/main/java/com/metalsyntax/paritykt/
 ./gradlew testDebugUnitTest
 ```
 
+### APK de release
+Las versiones publicadas están en [GitHub Releases](https://github.com/MetalSyntax/PARITY-android/releases) (APK para instalar por *sideload* sobre Android 8.0+; actualiza conservando tus datos locales). Para generarlo localmente: `./gradlew assembleRelease` (`app/build/outputs/apk/release/app-release.apk`).
+
 ---
 
 ## ☁️ Configuración de Google Drive Sync
@@ -146,12 +162,14 @@ Para habilitar la sincronización directa con Google Drive utilizando el mismo e
 
 ## 🧪 Pruebas Unitarias
 
-La suite de pruebas locales (`StoreTest.kt`) valida la integridad de los datos financieros sin necesidad de emulador:
+Las suites locales (`StoreTest.kt`, `RegressionSecurityTest.kt`, `StreetTest.kt`, entre otras; 58 pruebas) validan la integridad de los datos financieros sin necesidad de emulador:
 - Normalización automática de importes entre bolívares (VES) y dólares (USD).
 - Edición, eliminación e impacto balanceado en cuentas de origen y destino.
 - Manejo de comisiones en transferencias multidivisa.
 - Integridad de lápidas (*tombstones*) y resolución de conflictos en mezcla remota.
 - Importación completa y preservación de campos desconocidos provenientes de respaldos de Parity Web.
+- Seguridad y concurrencia: guardados simultáneos seguros, ventana de gracia al abrir apps externas, `flushPending` síncrono y clave del Vault.
+- Herramientas de calle: brecha BCV↔P2P y cálculos de cuenta/pago mixto.
 
 ---
 

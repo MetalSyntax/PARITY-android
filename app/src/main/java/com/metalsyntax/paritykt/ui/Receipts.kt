@@ -46,8 +46,8 @@ import kotlin.coroutines.resumeWithException
 
 // ================================================================================================ OCR en el teléfono
 
-/** Factura leída: imagen lista para guardar (`receipt`, data URL como la web) y los datos extraídos. */
-class ScannedReceipt(val dataUrl: String, val invoice: InvoiceData)
+/** Factura leída: imagen guardada en `filesDir/receipts/{uuid}.jpg` ([receiptFile]) y los datos extraídos. */
+class ScannedReceipt(val receiptFile: String, val invoice: InvoiceData)
 
 object ReceiptOcr {
     /** Imagen reducida a [max] px de lado, enderezada según el EXIF de la cámara. */
@@ -69,10 +69,14 @@ object ReceiptOcr {
         return Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, Matrix().apply { postRotate(rot.toFloat()); postScale(scale, scale) }, true)
     }
 
-    fun dataUrl(b: Bitmap): String {
+    fun jpegBytes(b: Bitmap): ByteArray {
         val out = java.io.ByteArrayOutputStream()
         b.compress(Bitmap.CompressFormat.JPEG, 72, out)
-        return "data:image/jpeg;base64," + Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+        return out.toByteArray()
+    }
+
+    fun decodeFile(name: String?): ImageBitmap? = ReceiptStore.file(name)?.takeIf { it.exists() }?.let { f ->
+        runCatching { BitmapFactory.decodeFile(f.path)?.asImageBitmap() }.getOrNull()
     }
 
     fun decode(dataUrl: String?): ImageBitmap? = dataUrl?.takeIf { it.isNotBlank() }?.let { s ->
@@ -105,7 +109,9 @@ object ReceiptOcr {
         val joined = rows.map { r -> r.sortedBy { it.first.left }.joinToString("  ") { it.second } }
         val small = Bitmap.createScaledBitmap(ocrBmp, (ocrBmp.width * minOf(1f, 1400f / maxOf(ocrBmp.width, ocrBmp.height))).toInt().coerceAtLeast(1),
             (ocrBmp.height * minOf(1f, 1400f / maxOf(ocrBmp.width, ocrBmp.height))).toInt().coerceAtLeast(1), true)
-        ScannedReceipt(dataUrl(small), InvoiceParser.parse(joined))
+        ReceiptStore.init(ctx.filesDir)
+        val fileName = ReceiptStore.saveJpeg(jpegBytes(small)) ?: error("receipt_save")
+        ScannedReceipt(fileName, InvoiceParser.parse(joined))
     }
 }
 
@@ -137,15 +143,15 @@ fun rememberReceiptActions(onDictated: (String) -> Unit, onScanned: (ScannedRece
         r.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()?.let(onDictated)
     }
     return ReceiptActions(
-        camera = { shot = cameraUri(ctx); Pin.external = true; runCatching { cam.launch(shot!!) }.onFailure { toast(ctx, t("kt_no_camera")) } },
-        gallery = { Pin.external = true; pick.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+        camera = { shot = cameraUri(ctx); Pin.markExternal(); runCatching { cam.launch(shot!!) }.onFailure { toast(ctx, t("kt_no_camera")) } },
+        gallery = { Pin.markExternal(); pick.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
         dictate = {
             val i = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
                 .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
                 .putExtra(RecognizerIntent.EXTRA_LANGUAGE, I18n.locale.toLanguageTag())
                 .putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true) // dictado con el paquete de voz del teléfono, sin red
                 .putExtra(RecognizerIntent.EXTRA_PROMPT, t("kt_dictate_prompt"))
-            Pin.external = true
+            Pin.markExternal()
             runCatching { speech.launch(i) }.onFailure { toast(ctx, t("kt_no_dictation")) }
         },
         scanning = scanning,
@@ -238,7 +244,7 @@ fun ReceiptReview(scan: ScannedReceipt, currency: Currency, onRemove: (() -> Uni
     var merchant by remember { mutableStateOf(inv0.merchant ?: "") }
     val c = inv0.currency ?: currency
     val sum = amts.sumOf { InvoiceParser.amount(it) ?: 0.0 }
-    val img = remember(scan) { ReceiptOcr.decode(scan.dataUrl) }
+    val img = remember(scan) { ReceiptOcr.decodeFile(scan.receiptFile) ?: ReceiptOcr.decode(scan.receiptFile) }
     TitledSheet(inv0.merchant ?: t("receipt"), inv0.invoiceDate?.let(::shortDate) ?: t("kt_items_found", descs.size), onDismiss) {
         Spacer(Modifier.height(12.dp))
         PhotoToggle(img)

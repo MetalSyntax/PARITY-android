@@ -57,24 +57,30 @@ fun TxEditor(initial: Transaction?, type0: TxType, autoScan: Boolean = false, st
     // empezar en una moneda (pulsación larga en +): se elige una billetera de esa moneda si hay
     var accountId by rememberSaveable { mutableStateOf(initial?.accountId ?: startCurrency?.let { c -> d.accounts.firstOrNull { it.currency == c }?.id } ?: d.accounts.first().id) }
     var toId by rememberSaveable { mutableStateOf(initial?.toAccountId ?: d.accounts.getOrNull(1)?.id) }
-    var currency by rememberSaveable { mutableStateOf(initial?.originalCurrency ?: startCurrency ?: d.account(accountId)!!.currency) }
+    var currency by rememberSaveable { mutableStateOf(initial?.originalCurrency ?: startCurrency ?: d.account(accountId)?.currency ?: d.accounts.first().currency) }
     var amount by rememberSaveable { mutableStateOf(initial?.amount?.let { trimNum(it) } ?: "") }
     var caret by rememberSaveable { mutableIntStateOf(-1) }           // posición del cursor en el monto; -1 = al final
-    var convertTo by remember { mutableStateOf<Currency?>(null) }      // moneda elegida con monto ya escrito: ¿convertir?
+    var convertTo by rememberSaveable { mutableStateOf<Currency?>(null) } // moneda elegida con monto ya escrito: ¿convertir?
     var fee by rememberSaveable { mutableStateOf(initial?.fee?.takeIf { it > 0 }?.let { trimNum(it) } ?: "") }
     var percent by rememberSaveable { mutableStateOf("") }
     var calc by rememberSaveable { mutableStateOf(false) }
     var cat by rememberSaveable { mutableStateOf(initial?.category ?: if (type0 == TxType.INCOME) "income" else "food") }
     var note by rememberSaveable { mutableStateOf(initial?.note ?: "") }
     var date by rememberSaveable { mutableStateOf(initial?.date?.let { runCatching { LocalDate.parse(it.take(10)) }.getOrNull() } ?: LocalDate.now()) }
-    var pick by remember { mutableStateOf<String?>(null) } // "wallet" | "to" | "category" | "date"
-    var confirmDelete by remember { mutableStateOf(false) }
+    var pick by rememberSaveable { mutableStateOf<String?>(null) } // "wallet" | "to" | "category" | "date"
+    var confirmDelete by rememberSaveable { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
-    // factura digitalizada: imagen (`receipt`, data URL como la web) + datos leídos por el OCR (`invoiceData`)
-    var receipt by remember { mutableStateOf(initial?.extra?.optString("receipt")?.takeIf { it.isNotBlank() }) }
-    var invoice by remember { mutableStateOf(InvoiceData.from(initial?.extra?.optJSONObject("invoiceData"))) }
-    var review by remember { mutableStateOf<ScannedReceipt?>(null) }
-    var attachMenu by remember { mutableStateOf(false) }
+    // factura digitalizada: archivo JPEG independiente (`receiptFile`) + datos leídos por el OCR (`invoiceData`)
+    var receiptFile by rememberSaveable { mutableStateOf(initial?.receiptFile) }
+    var legacyReceipt by remember { mutableStateOf(if (initial?.receiptFile == null) initial?.extra?.optString("receipt")?.takeIf { it.isNotBlank() } else null) }
+    // factura y revisión del escaneo como JSON guardable: si el sistema recrea la pantalla, el borrador no se pierde
+    var invoiceJson by rememberSaveable { mutableStateOf(initial?.extra?.optJSONObject("invoiceData")?.toString()) }
+    val invoice = remember(invoiceJson) { invoiceJson?.let { j -> runCatching { JSONObject(j) }.getOrNull() }?.let(InvoiceData::from) }
+    var reviewFile by rememberSaveable { mutableStateOf<String?>(null) }
+    var reviewInvJson by rememberSaveable { mutableStateOf<String?>(null) }
+    val reviewInvoice = remember(reviewInvJson) { reviewInvJson?.let { j -> runCatching { JSONObject(j) }.getOrNull() }?.let(InvoiceData::from) }
+    val review = reviewFile?.let { ScannedReceipt(it, reviewInvoice ?: InvoiceData()) }
+    var attachMenu by rememberSaveable { mutableStateOf(false) }
     val ctx = androidx.compose.ui.platform.LocalContext.current
     val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
     var catTouched by rememberSaveable { mutableStateOf(initial != null) } // la categoría elegida a mano no se sugiere encima
@@ -90,7 +96,7 @@ fun TxEditor(initial: Transaction?, type0: TxType, autoScan: Boolean = false, st
             note = (note.trim() + " " + p.note).trim()
         } else note = (note.trim() + " " + s).trim()
     }) { r ->
-        if (r == null) toast(ctx, t("kt_scan_failed")) else review = r
+        if (r == null) toast(ctx, t("kt_scan_failed")) else { reviewFile = r.receiptFile; reviewInvJson = r.invoice.toJson().toString() }
     }
     // Modern: «Factura» del Inicio abre directo la cámara (una sola vez, aunque Android recree la pantalla)
     var autoDone by rememberSaveable { mutableStateOf(false) }
@@ -103,20 +109,24 @@ fun TxEditor(initial: Transaction?, type0: TxType, autoScan: Boolean = false, st
     val hasFee = type != TxType.INCOME
     val ok = value != null && value > 0 && (type != TxType.TRANSFER || (toId != null && toId != accountId))
     val typeColor = when (type) { TxType.EXPENSE -> Expense; TxType.INCOME -> Income; else -> Brand }
-    val acc = d.account(accountId)!!
+    val acc = d.account(accountId) ?: d.accounts.firstOrNull() ?: run {
+        onDone()
+        return
+    }
 
     fun key(k: String) { editAmount(amount, caret, k).let { (a, c) -> amount = a; caret = c } }
     fun save() {
         val v = value ?: return
         val time = if (initial != null && initial.date.take(10) == date.toString()) initial.date else LocalDateTime.of(date, java.time.LocalTime.now().withNano(0)).toString()
-        if (initial == null) Metrics.recordSave(System.currentTimeMillis() - opened, receipt != null)
+        if (initial == null) Metrics.recordSave(System.currentTimeMillis() - opened, receiptFile != null || legacyReceipt != null)
         Store.saveTx((initial ?: Transaction(amount = 0.0, originalCurrency = currency, exchangeRate = 0.0, normalizedAmountUSD = 0.0, type = type,
-            category = cat, accountId = accountId, date = time)).copy(
-            amount = v, originalCurrency = currency, type = type, accountId = accountId, date = time, note = note.trim(),
+            category = cat, accountId = acc.id, date = time)).copy(
+            amount = v, originalCurrency = currency, type = type, accountId = acc.id, date = time, note = note.trim(),
             category = if (type == TxType.TRANSFER) "transfer" else cat, toAccountId = if (type == TxType.TRANSFER) toId else null,
             fee = if (hasFee && feeTotal > 0) feeTotal else null,
+            receiptFile = receiptFile,
             extra = JSONObject().also { r -> initial?.extra?.let { e -> e.keys().forEach { k -> r.put(k, e.get(k)) } } }.apply {
-                if (receipt != null) put("receipt", receipt) else remove("receipt")
+                if (receiptFile != null) remove("receipt") else if (legacyReceipt != null) put("receipt", legacyReceipt) else remove("receipt")
                 invoice?.let { put("invoiceData", it.toJson()) } ?: remove("invoiceData")
             }))
         haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
@@ -222,9 +232,10 @@ fun TxEditor(initial: Transaction?, type0: TxType, autoScan: Boolean = false, st
                     }
                     PickChip(t("date"), if (date == LocalDate.now()) t("today") else date.format(DateTimeFormatter.ofPattern("d MMM", ES)),
                         { Bubble(Icons.Outlined.CalendarMonth, Brand, 40.dp) }) { pick = "date" }
-                    if (receipt != null) {
+                    val activeReceipt = receiptFile ?: legacyReceipt
+                    if (activeReceipt != null) {
                         PickChip(t("receipt"), invoice?.let { t("kt_items_found", it.items.size) } ?: t("kt_attached"),
-                            { Bubble(Icons.Outlined.Receipt, Brand, 40.dp) }) { review = ScannedReceipt(receipt!!, invoice ?: InvoiceData()) }
+                            { Bubble(Icons.Outlined.Receipt, Brand, 40.dp) }) { reviewFile = activeReceipt; reviewInvJson = (invoice ?: InvoiceData()).toJson().toString() }
                     }
                     if (hasFee) PickChip(t("commissions"), if (feeTotal > 0) "${num(feeTotal)} ${currency.name}" else "—",
                         { Bubble(Icons.Outlined.Percent, Warning, 40.dp) }, selected = feeTotal > 0) { pick = "fee" }
@@ -318,14 +329,14 @@ fun TxEditor(initial: Transaction?, type0: TxType, autoScan: Boolean = false, st
             }
         }
         review?.let { sc ->
-            ReceiptReview(sc, currency, onRemove = if (sc.dataUrl == receipt) { { receipt = null; invoice = null; review = null } } else null, onUse = { inv ->
-                receipt = sc.dataUrl; invoice = inv; review = null
+            ReceiptReview(sc, currency, onRemove = if (sc.receiptFile == (receiptFile ?: legacyReceipt)) { { receiptFile = null; legacyReceipt = null; invoiceJson = null; reviewFile = null; reviewInvJson = null } } else null, onUse = { inv ->
+                receiptFile = sc.receiptFile; legacyReceipt = null; invoiceJson = inv.toJson().toString(); reviewFile = null; reviewInvJson = null
                 inv.currency?.let { currency = it }
                 inv.total?.takeIf { it > 0 }?.let { amount = trimNum(Math.round(it * 100) / 100.0) }
                 if (note.isBlank()) inv.merchant?.let { note = it }
                 inv.invoiceDate?.let { runCatching { LocalDate.parse(it) }.getOrNull() }?.takeIf { !it.isAfter(LocalDate.now()) }?.let { date = it }
                 haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
-            }) { review = null }
+            }) { reviewFile = null; reviewInvJson = null }
         }
         convertTo?.let { c ->
             val v = value

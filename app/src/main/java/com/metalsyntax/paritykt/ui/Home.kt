@@ -94,7 +94,7 @@ fun androidx.compose.foundation.lazy.LazyListScope.homeWidget(w: Widget, d: AppD
         when (w) {
             Widget.QUICK -> item(key = w) { QuickActions(nav) }
             Widget.BALANCE -> item(key = w) { Spacer(Modifier.height(8.dp)); BalanceCard(d) }
-            Widget.CONVERTER -> item(key = w) { Spacer(Modifier.height(16.dp)); Converter(d.rates) }
+            Widget.CONVERTER -> item(key = w) { Spacer(Modifier.height(16.dp)); Converter(d.rates, nav) }
             Widget.WALLETS -> item(key = w) {
                 if (d.accounts.isEmpty()) Empty(Icons.Outlined.AccountBalanceWallet, t("kt_start_wallet"), t("kt_start_wallet_desc"), t("kt_create_wallet")) { nav.go(Route.WALLETS) }
                 else {
@@ -201,6 +201,7 @@ private fun HomeHeader(d: AppData, nav: Nav) {
                     if (d.rates.usd > 0) {
                         RateTicker("USD: ${num(d.rates.usd)} Bs", RateUsd)
                         if (d.rates.eur > 0) RateTicker("EUR: ${num(d.rates.eur)} Bs", RateEur)
+                        if (d.rates.p2pUsdEff > 0) RateTicker("P2P: ${num(d.rates.p2pUsdEff)} Bs", Warning)
                     } else Text(t("kt_no_rate"), color = Muted, style = MaterialTheme.typography.labelMedium)
                 }
                 Spacer(Modifier.width(8.dp))
@@ -213,6 +214,8 @@ private fun HomeHeader(d: AppData, nav: Nav) {
                     Spacer(Modifier.height(8.dp))
                     RateLine("USD ${t("parallel")}", d.rates.usdPar, RateUsd); RateLine("EUR ${t("parallel")}", d.rates.eurPar, RateEur)
                     RateLine("USD BCV", d.rates.bcvUsd, Muted); RateLine("EUR BCV", d.rates.bcvEur, Muted)
+                    RateLine(t("kt_p2p_rate"), d.rates.p2pUsdEff, Warning)
+                    d.rates.gapPct?.let { RateLine(t("kt_gap"), it, Warning, "%") }
                 }
             }
         }
@@ -228,9 +231,9 @@ fun RateTicker(text: String, color: Color) = androidx.compose.animation.Animated
 }) { Text(it, color = color, style = MaterialTheme.typography.labelMedium) }
 
 @Composable
-private fun RateLine(label: String, v: Double, c: Color) = Row(Modifier.width(200.dp).padding(vertical = 2.dp)) {
+private fun RateLine(label: String, v: Double, c: Color, suffix: String = "Bs") = Row(Modifier.width(200.dp).padding(vertical = 2.dp)) {
     Text(label, Modifier.weight(1f), style = MaterialTheme.typography.labelMedium, color = Muted)
-    Text(if (v > 0) "${num(v)} Bs" else "—", style = MaterialTheme.typography.labelMedium, color = c)
+    Text(if (v != 0.0) "${num(v)} $suffix" else "—", style = MaterialTheme.typography.labelMedium, color = c)
 }
 
 @Composable
@@ -313,16 +316,36 @@ private fun BalanceCard(d: AppData) {
 
 // ================================================================================================ Conversor (calculadora)
 
-/** Conversor de moneda de la web (CurrencyConverter.tsx): vía bolívares, con la tasa en uso. */
+/** Conversor de moneda de la web (CurrencyConverter.tsx): vía bolívares, con la tasa en uso.
+ *  USD va a BCV (o a la tasa personalizada fijada, con su equivalente en $) y USDT a Binance P2P;
+ *  tocar el resultado lo copia (Monto/La Mandarina) y abajo abre Cuenta Real y Pago Mixto. */
 @Composable
-fun Converter(r: Rates) {
+fun Converter(r: Rates, nav: Nav? = null) {
     var amount by remember { mutableStateOf("") }
     var from by remember { mutableStateOf(Currency.USD) }
     var to by remember { mutableStateOf(Currency.VES) }
-    fun ves(c: Currency) = when (c) { Currency.VES -> 1.0; Currency.EUR -> r.eur.takeIf { it > 0 } ?: r.usd; else -> r.usd }
+    var source by remember { mutableIntStateOf(0) } // 0 BCV · 1 Personalizada fijada (el P2P va en USDT, no como opción)
+    var custom by remember { mutableStateOf("") }
+    var tool by remember { mutableStateOf<String?>(null) }
+    val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
+    val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val customRate = parseAmount(custom)
+    val effUsd = when (source) {
+        1 -> customRate ?: r.usd
+        else -> if (r.parallel) r.usd else r.bcvUsd.takeIf { it > 0 } ?: r.usd
+    }
+    // USD a la tasa en uso (BCV o fijada); USDT siempre a Binance P2P (ya no vale lo mismo que USD)
+    fun ves(c: Currency) = when (c) {
+        Currency.VES -> 1.0
+        Currency.EUR -> r.eur.takeIf { it > 0 } ?: effUsd
+        Currency.USDT -> r.p2pUsdEff.takeIf { it > 0 } ?: effUsd
+        else -> effUsd
+    }
     // vacío: 1 unidad de divisa o la tasa equivalente en Bs, como la web
     val a = parseAmount(amount) ?: if (from == Currency.VES) ves(to) else 1.0
-    val result = if (r.usd > 0) a * ves(from) / ves(to) else 0.0
+    val result = if (effUsd > 0) a * ves(from) / ves(to) else 0.0
+    val gap = r.gapPct
     GlassCard(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(20.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -332,6 +355,25 @@ fun Converter(r: Rates) {
                     Text((if (r.parallel) t("parallel") else t("kt_bcv_rate")).uppercase(ES), style = MaterialTheme.typography.labelSmall, color = Muted)
                 }
                 Pill("↗ LIVE", RateUsd)
+            }
+            Spacer(Modifier.height(12.dp))
+            // selector rápido de tasa: BCV o la fijada personalizada (el P2P cotiza en la moneda USDT)
+            Row(Modifier.clip(RoundedCornerShape(18.dp)).background(Bg).padding(4.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                listOf(0 to "BCV", 1 to t("kt_custom_rate")).forEach { (k, label) ->
+                    val on = k == source
+                    Text(label, Modifier.weight(1f).clip(RoundedCornerShape(14.dp)).background(if (on) Brand else Color.Transparent)
+                        .tap(onClick = { source = k }).padding(vertical = 8.dp),
+                        style = MaterialTheme.typography.labelMedium, color = if (on) Color.White else Muted, textAlign = TextAlign.Center, maxLines = 1)
+                }
+            }
+            if (source == 1) {
+                Spacer(Modifier.height(10.dp))
+                Field(custom, { custom = it.filter { c -> c.isDigit() || c == '.' || c == ',' } }, t("kt_pin_rate"), number = true, suffix = "Bs/$")
+            }
+            if (gap != null) {
+                Spacer(Modifier.height(8.dp))
+                Text("${t("kt_p2p_rate")}: ${num(r.p2pUsdEff)} Bs · ${t("kt_gap")} ${if (gap >= 0) "+" else ""}${"%.2f".format(gap)}%",
+                    style = MaterialTheme.typography.labelMedium, color = Warning)
             }
             Spacer(Modifier.height(18.dp))
             Row(verticalAlignment = Alignment.CenterVertically) { Caps(t("amountToConvert"), Modifier.weight(1f), color = Ink); CurrencyPill(from) { from = it } }
@@ -345,9 +387,43 @@ fun Converter(r: Rates) {
                 RoundIcon(Icons.Outlined.SwapVert, t("kt_swap"), { val f = from; from = to; to = f }, tint = Muted, size = 40.dp, bg = Bg)
             }
             Row(verticalAlignment = Alignment.CenterVertically) { Caps(t("convertedAmount"), Modifier.weight(1f), color = Brand); CurrencyPill(to) { to = it } }
-            Text(if (r.usd > 0) num(result) else "—", style = MaterialTheme.typography.headlineMedium, color = Brand, modifier = Modifier.padding(top = 6.dp))
+            Text(if (effUsd > 0) num(result) else "—", style = MaterialTheme.typography.headlineMedium, color = Brand,
+                modifier = Modifier.padding(top = 6.dp).tap(onClick = {
+                    if (effUsd > 0) {
+                        clipboard.setText(androidx.compose.ui.text.AnnotatedString(num(result)))
+                        haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
+                        if (nav != null) nav.snack(t("kt_copied"))
+                        else android.widget.Toast.makeText(ctx, t("kt_copied"), android.widget.Toast.LENGTH_SHORT).show()
+                    }
+                }))
+            Text(t("kt_copy_result"), style = MaterialTheme.typography.labelSmall, color = Muted.copy(alpha = 0.7f))
+            // con tasa fijada: el resultado también en dólares (el tuyo y el oficial) para comparar compras informales
+            if (source == 1 && customRate != null && customRate > 0 && effUsd > 0) {
+                val resultVes = result * ves(to)
+                val bcv = r.bcvUsd.takeIf { it > 0 } ?: r.usd
+                Spacer(Modifier.height(10.dp))
+                Text("≈ ${money(resultVes / customRate)} · ${t("kt_usd_at_custom")} (${num(customRate)} Bs/$)",
+                    style = MaterialTheme.typography.labelLarge, color = Brand)
+                if (bcv > 0) Text("≈ ${money(resultVes / bcv)} · ${t("kt_usd_at_bcv")} (${num(bcv)} Bs/$)",
+                    style = MaterialTheme.typography.labelMedium, color = Muted)
+            }
+            Spacer(Modifier.height(14.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(Modifier.weight(1f).height(48.dp).clip(RoundedCornerShape(16.dp)).background(Bg).tap(onClick = { tool = "bill" }),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
+                    Icon(Icons.Outlined.RestaurantMenu, null, tint = Brand, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp))
+                    Text(t("kt_real_bill"), style = MaterialTheme.typography.labelLarge, color = Ink, maxLines = 1)
+                }
+                Row(Modifier.weight(1f).height(48.dp).clip(RoundedCornerShape(16.dp)).background(Bg).tap(onClick = { tool = "mixed" }),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
+                    Icon(Icons.Outlined.Payments, null, tint = Brand, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp))
+                    Text(t("kt_mixed_payment"), style = MaterialTheme.typography.labelLarge, color = Ink, maxLines = 1)
+                }
+            }
         }
     }
+    if (tool == "bill") CuentaRealSheet(onDismiss = { tool = null }) { msg -> tool = null; nav?.snack?.invoke(msg) }
+    if (tool == "mixed") PagoMixtoSheet(onDismiss = { tool = null }) { msg -> tool = null; nav?.snack?.invoke(msg) }
 }
 
 // ================================================================================================ piezas del Inicio
@@ -514,6 +590,14 @@ fun SettingsSheet(nav: Nav, onDismiss: () -> Unit) {
         }
         Text("${t("kt_updated")} ${ago(d.rates.updatedAt)}", Modifier.fillMaxWidth().padding(top = 8.dp), style = MaterialTheme.typography.labelSmall,
             color = Muted, textAlign = TextAlign.Center)
+        var rateAlerts by remember { mutableStateOf(d.profile.extra.optBoolean("rateAlerts", false)) }
+        SettingRow(t("kt_rate_alerts"), t("kt_rate_alerts_desc"), icon = Icons.Outlined.NotificationsActive) {
+            Toggle(rateAlerts) { v ->
+                rateAlerts = v
+                Store.saveProfile(d.profile.copy(extra = org.json.JSONObject(d.profile.extra.toString()).put("rateAlerts", v)))
+                com.metalsyntax.paritykt.RateAlerts.setEnabled(ctx, v)
+            }
+        }
         Section(t("security"), icon = Icons.Outlined.Lock)
         GlassCard(Modifier.fillMaxWidth(), radius = 18.dp, color = Bg) {
             Column(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
@@ -522,10 +606,15 @@ fun SettingsSheet(nav: Nav, onDismiss: () -> Unit) {
                 if (Pin.enabled) {
                     SettingRow(t("kt_lock_on_exit"), t("kt_lock_on_exit_desc")) { Toggle(Pin.lockOnExit, onChange = Pin::setLockOnExit) }
                     val can = remember { Biometric.available(ctx) }
-                    SettingRow(t("biometrics"), if (can) t("biometricsDesc") else t("kt_bio_unavailable"), icon = Icons.Outlined.Fingerprint) {
+                    val weakOnly = remember { Biometric.hasOnlyWeak(ctx) }
+                    SettingRow(t("biometrics"), when {
+                        can -> t("biometricsDesc")
+                        weakOnly -> t("kt_bio_weak_only")
+                        else -> t("kt_bio_unavailable")
+                    }, icon = Icons.Outlined.Fingerprint) {
                         Toggle(Pin.biometric && can, enabled = can) { v ->
                             // confirmar con la huella antes de activarla
-                            if (v) Biometric.prompt(ctx as androidx.fragment.app.FragmentActivity) { Pin.setBiometric(true); nav.snack(t("kt_bio_on")) } else Pin.setBiometric(false)
+                            if (v) ctx.findFragmentActivity()?.let { Biometric.prompt(it) { Pin.setBiometric(true); nav.snack(t("kt_bio_on")) } } else Pin.setBiometric(false)
                         }
                     }
                     SettingRow(t("kt_remove_pin"), titleColor = Expense, onClick = { Pin.clear(); nav.snack(t("kt_pin_removed")) }) {}

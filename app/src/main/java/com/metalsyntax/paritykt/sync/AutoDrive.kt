@@ -23,15 +23,46 @@ object AutoDrive {
     private val lock = Mutex()
     private var pending: Job? = null
     @Volatile private var syncing = false
+    @Volatile private var needsSyncAgain = false
+    @Volatile private var mergingRemote = false
 
     fun enabled(ctx: Context) = Prefs.dev && Sync.lastDrive(ctx) != null
 
+    fun <T> withRemoteMerge(block: () -> T): T {
+        mergingRemote = true
+        return try { block() } finally { mergingRemote = false }
+    }
+
+    private fun scheduleDebounce(ctx: Context, scope: CoroutineScope) {
+        val appCtx = ctx.applicationContext
+        synchronized(this) {
+            pending?.cancel()
+            pending = scope.launch {
+                delay(DEBOUNCE_MS)
+                synchronized(this@AutoDrive) { pending = null }
+                run(appCtx, scope, pull = false)
+            }
+        }
+    }
+
     private fun run(ctx: Context, scope: CoroutineScope, pull: Boolean) {
-        if (!enabled(ctx) || !online(ctx)) return // sin red: la app sigue 100 % local y lo intenta en el siguiente evento
-        Sync.silentToken(ctx.applicationContext) { token ->
+        val appCtx = ctx.applicationContext
+        if (!enabled(appCtx) || !online(appCtx)) return // sin red: la app sigue 100 % local y lo intenta en el siguiente evento
+        Sync.silentToken(appCtx) { token ->
             token ?: return@silentToken
             scope.launch(Dispatchers.IO) {
-                lock.withLock { syncing = true; try { runCatching { Sync.driveSync(ctx, token, pull) } } finally { syncing = false } }
+                lock.withLock {
+                    syncing = true
+                    try {
+                        runCatching { Sync.driveSync(appCtx, token, pull) }
+                    } finally {
+                        syncing = false
+                    }
+                }
+                if (needsSyncAgain) {
+                    needsSyncAgain = false
+                    scheduleDebounce(appCtx, scope)
+                }
             }
         }
     }
@@ -40,12 +71,26 @@ object AutoDrive {
 
     /** Llamar en cada cambio de datos; los cambios que trae la propia mezcla no reprograman. */
     fun onChange(ctx: Context, scope: CoroutineScope) {
-        if (syncing || !enabled(ctx)) return
-        pending?.cancel()
-        pending = scope.launch { delay(DEBOUNCE_MS); pending = null; run(ctx, scope, pull = false) }
+        if (mergingRemote || !enabled(ctx)) return
+        if (syncing) {
+            needsSyncAgain = true
+            return
+        }
+        scheduleDebounce(ctx, scope)
     }
 
     fun onBackground(ctx: Context, scope: CoroutineScope) {
-        if (pending?.isActive == true) { pending?.cancel(); pending = null; run(ctx, scope, pull = false) }
+        val hadPending = synchronized(this) {
+            val active = pending?.isActive == true
+            if (active) {
+                pending?.cancel()
+                pending = null
+            }
+            active
+        }
+        if (hadPending || (needsSyncAgain && !syncing)) {
+            needsSyncAgain = false
+            run(ctx, scope, pull = false)
+        }
     }
 }

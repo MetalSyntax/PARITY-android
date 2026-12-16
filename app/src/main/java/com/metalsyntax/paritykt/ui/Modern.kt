@@ -75,7 +75,7 @@ fun ModernHome(nav: Nav) {
         Prefs.widgets.filter { it in MODERN_EXTRAS && it !in Prefs.hidden }.forEach { homeWidget(it, d, nav, month) }
     }
     if (breakdown) Breakdown(safe, nav) { breakdown = false }
-    if (converter) TitledSheet(t("currencyConverter"), onDismiss = { converter = false }) { Spacer(Modifier.height(12.dp)); Converter(d.rates) }
+    if (converter) TitledSheet(t("currencyConverter"), onDismiss = { converter = false }) { Spacer(Modifier.height(12.dp)); Converter(d.rates, nav) }
 }
 
 @Composable
@@ -99,6 +99,7 @@ private fun ModernHeader(d: AppData, nav: Nav, streak: Int, onConverter: () -> U
                 if (d.rates.usd > 0) {
                     RateTicker("USD ${num(d.rates.usd)}", RateUsd)
                     if (d.rates.eur > 0) RateTicker("EUR ${num(d.rates.eur)}", RateEur)
+                    if (d.rates.p2pUsdEff > 0) RateTicker("P2P ${num(d.rates.p2pUsdEff)}", Warning)
                 } else Text(t("kt_no_rate"), color = Muted, style = MaterialTheme.typography.labelMedium)
             }
             Spacer(Modifier.width(6.dp))
@@ -308,6 +309,7 @@ private fun Breakdown(s: SafeToSpend, nav: Nav, onDismiss: () -> Unit) {
 
 /** Copia de una transacción para hoy (sin factura ni tasas guardadas: se toman las del momento). */
 fun duplicateTx(tx: Transaction): Transaction = tx.copy(id = newId(), date = LocalDateTime.now().withNano(0).toString(), scheduledId = null, updatedAt = nowIso(),
+    receiptFile = null,
     extra = JSONObject().also { r -> tx.extra.keys().forEach { k -> if (k !in setOf("receipt", "invoiceData", "euroRate", "isAutoPosted")) r.put(k, tx.extra.get(k)) } })
 
 /** Fila con deslizar: a la izquierda borra (con Deshacer), a la derecha duplica para hoy (con Deshacer). */

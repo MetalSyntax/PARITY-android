@@ -4,6 +4,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
@@ -42,7 +44,7 @@ fun TxRow(tx: Transaction, onOpen: (Transaction) -> Unit) {
         trailing = if (Prefs.balanceVisible) sign + money(inDisplay(tx.normalizedAmountUSD), Prefs.display) else HIDDEN, trailingColor = color,
         trailingSub = "≈ ${secondary(tx.normalizedAmountUSD)}",
         // factura asociada: clip discreto bajo el título
-        pill = if (tx.extra.has("receipt")) { { Row(verticalAlignment = Alignment.CenterVertically) {
+        pill = if (!tx.receiptFile.isNullOrBlank() || tx.extra.has("receipt")) { { Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(Icons.Outlined.Receipt, null, tint = Brand, modifier = Modifier.size(12.dp)); Spacer(Modifier.width(4.dp))
             Text(InvoiceData.from(tx.extra.optJSONObject("invoiceData"))?.let { t("kt_items_found", it.items.size) } ?: t("receipt"),
                 style = MaterialTheme.typography.labelSmall, color = Brand)
@@ -54,11 +56,13 @@ private val ALL = "ALL"
 @Composable
 fun TransactionsScreen(nav: Nav) {
     val d = Store.data
-    var period by remember { mutableStateOf(ALL) } // ALL o YYYY-MM
-    var type by remember { mutableStateOf<TxType?>(null) }
-    var wallet by remember { mutableStateOf(ALL) }
-    var cat by remember { mutableStateOf(ALL) }
-    var query by remember { mutableStateOf("") }
+    // guardables: filtros y búsqueda sobreviven al bloqueo, a salir de la app y a que el sistema la recree
+    var period by rememberSaveable { mutableStateOf(ALL) } // ALL o YYYY-MM
+    var type by rememberSaveable { mutableStateOf<TxType?>(null) }
+    var wallet by rememberSaveable { mutableStateOf(ALL) }
+    var cat by rememberSaveable { mutableStateOf(ALL) }
+    var query by rememberSaveable { mutableStateOf("") }
+    val listState = rememberLazyListState()
     val months = remember(d.transactions) { d.transactions.map { it.date.take(7) }.distinct().sortedDescending() }
     val list = d.transactions.filter {
         (period == ALL || it.date.startsWith(period)) && (type == null || it.type == type) && (wallet == ALL || it.accountId == wallet || it.toAccountId == wallet) &&
@@ -68,7 +72,7 @@ fun TransactionsScreen(nav: Nav) {
     val active = listOf(query.isNotBlank(), type != null, wallet != ALL, period != ALL, cat != ALL).count { it }
     val fmt = DateTimeFormatter.ofPattern("MMMM yyyy", ES)
 
-    LazyColumn(contentPadding = PaddingValues(bottom = 32.dp)) {
+    LazyColumn(state = listState, contentPadding = PaddingValues(bottom = 32.dp)) {
         item {
             Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
                 verticalAlignment = Alignment.CenterVertically) {
@@ -176,7 +180,7 @@ fun TxDetail(tx0: Transaction, onEdit: (Transaction) -> Unit, onClose: () -> Uni
     val tx = d.transactions.firstOrNull { it.id == tx0.id } ?: tx0 // la versión al día (tras editar o sincronizar)
     val transfer = tx.type == TxType.TRANSFER
     val c = category(tx.category)
-    val receipt = remember(tx.id, tx.updatedAt) { ReceiptOcr.decode(tx.extra.optString("receipt")) }
+    val receipt = remember(tx.id, tx.updatedAt, tx.receiptFile) { ReceiptOcr.decodeFile(tx.receiptFile) ?: ReceiptOcr.decode(tx.extra.optString("receipt")) }
     val invoice = remember(tx.id, tx.updatedAt) { InvoiceData.from(tx.extra.optJSONObject("invoiceData")) }
     var tab by remember { mutableStateOf(0) }
     val date = runCatching { LocalDate.parse(tx.date.take(10)).format(DateTimeFormatter.ofPattern("d 'de' MMMM 'de' yyyy", ES)) }.getOrDefault(tx.date)

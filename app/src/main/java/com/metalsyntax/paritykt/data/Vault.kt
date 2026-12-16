@@ -48,15 +48,40 @@ object Vault {
     @Synchronized private fun key(): SecretKey {
         dataKey?.let { return it }
         val f = java.io.File(dir ?: error("Vault.init"), "vault.key")
-        val raw = if (f.exists()) {
+        val raw = if (isValidKeyFile(f)) {
             val w = f.readBytes()
-            Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.DECRYPT_MODE, keystoreKey(), GCMParameterSpec(128, w, 0, 12)) }.doFinal(w, 12, w.size - 12)
-        } else ByteArray(32).also(SecureRandom()::nextBytes).also { k ->
-            val c = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.ENCRYPT_MODE, keystoreKey()) }
-            val tmp = java.io.File(f.path + ".tmp"); tmp.writeBytes(c.iv + c.doFinal(k)); tmp.renameTo(f)
+            if (w.size >= 28) {
+                Cipher.getInstance("AES/GCM/NoPadding")
+                    .apply { init(Cipher.DECRYPT_MODE, keystoreKey(), GCMParameterSpec(128, w, 0, 12)) }
+                    .doFinal(w, 12, w.size - 12)
+            } else {
+                f.delete()
+                generateAndWriteKey(f)
+            }
+        } else {
+            if (f.exists()) f.delete()
+            generateAndWriteKey(f)
         }
         return javax.crypto.spec.SecretKeySpec(raw, "AES").also { dataKey = it }
     }
+
+    internal fun isValidKeyFile(f: java.io.File) = f.exists() && f.length() >= 28L
+
+    private fun generateAndWriteKey(f: java.io.File): ByteArray =
+        ByteArray(32).also(SecureRandom()::nextBytes).also { k ->
+            val c = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.ENCRYPT_MODE, keystoreKey()) }
+            val tmp = java.io.File(f.path + ".tmp")
+            tmp.writeBytes(c.iv + c.doFinal(k))
+            tmp.renameTo(f)
+        }
+
+    /** Purga la clave en memoria al bloquear la app para no dejarla expuesta en RAM. */
+    @Synchronized fun lock() {
+        dataKey?.let { k -> runCatching { k.destroy() } }
+        dataKey = null
+    }
+
+    internal fun isKeyLoaded() = dataKey != null
 
     fun sealed(bytes: ByteArray) = bytes.size >= 16 && bytes.copyOfRange(0, 4).contentEquals(MAGIC)
 
@@ -83,20 +108,51 @@ object Vault {
  */
 object Pin {
     private lateinit var sp: android.content.SharedPreferences
+    const val EXTERNAL_TIMEOUT_MS = 120_000L
     var enabled by mutableStateOf(false); private set
     var lockOnExit by mutableStateOf(true); private set
     /** Desbloquear también con huella/rostro (el PIN sigue como respaldo). */
     var biometric by mutableStateOf(false); private set
     var locked by mutableStateOf(false)
-    /** La app abrió otra (cámara, galería, dictado, archivos): al volver no se bloquea ni se pierde lo que se estaba editando. */
-    @Volatile var external = false
+    /** La app abrió otra (cámara, galería, dictado, archivos): ventana de gracia con timeout para no bloquear indefinidamente. */
+    @Volatile private var externalActionTime = 0L
+    @Volatile private var externalGraceUntil = 0L
     var fails by mutableIntStateOf(0); private set
     private var until = 0L
 
     fun init(ctx: Context) {
         sp = ctx.getSharedPreferences("security", Context.MODE_PRIVATE)
-        enabled = sp.contains("hash"); lockOnExit = sp.getBoolean("lockOnExit", true); biometric = sp.getBoolean("biometric", false)
+        enabled = sp.contains("hash")
+        lockOnExit = sp.getBoolean("lockOnExit", true)
+        biometric = sp.getBoolean("biometric", false)
+        fails = sp.getInt("fails", 0)
+        until = sp.getLong("until", 0L)
         locked = enabled
+        if (locked) Vault.lock()
+    }
+
+    fun lock() {
+        locked = true
+        Vault.lock()
+    }
+
+    fun markExternal(now: Long = System.currentTimeMillis()) {
+        externalActionTime = now
+    }
+
+    fun consumeExternal(now: Long = System.currentTimeMillis()): Boolean {
+        val t = externalActionTime
+        externalActionTime = 0L
+        val valid = t > 0L && (now - t) in 0L until EXTERNAL_TIMEOUT_MS
+        if (valid) externalGraceUntil = now + EXTERNAL_TIMEOUT_MS
+        return valid
+    }
+
+    fun shouldLockOnResume(now: Long = System.currentTimeMillis()): Boolean {
+        val g = externalGraceUntil
+        externalGraceUntil = 0L
+        externalActionTime = 0L
+        return g > 0L && now > g
     }
 
     private fun hash(pin: String, salt: ByteArray): ByteArray =
@@ -107,11 +163,17 @@ object Pin {
 
     fun set(pin: String) {
         val salt = ByteArray(16).also(SecureRandom()::nextBytes)
-        sp.edit().putString("salt", hex(salt)).putString("hash", hex(hash(pin, salt))).apply()
+        fails = 0; until = 0L
+        sp.edit().putString("salt", hex(salt)).putString("hash", hex(hash(pin, salt)))
+            .putInt("fails", 0).putLong("until", 0L).apply()
         enabled = true; locked = false
     }
 
-    fun clear() { sp.edit().remove("salt").remove("hash").remove("biometric").apply(); enabled = false; locked = false; biometric = false }
+    fun clear() {
+        fails = 0; until = 0L
+        sp.edit().remove("salt").remove("hash").remove("biometric").remove("fails").remove("until").apply()
+        enabled = false; locked = false; biometric = false
+    }
 
     @JvmName("applyBiometric") fun setBiometric(v: Boolean) { biometric = v; sp.edit().putBoolean("biometric", v).apply() }
 
@@ -121,8 +183,21 @@ object Pin {
     fun check(pin: String): Boolean {
         if (waitSeconds() > 0) return false
         val salt = sp.getString("salt", null)?.let(::unhex) ?: return false
-        val ok = MessageDigest.isEqual(hash(pin, salt), sp.getString("hash", "")!!.let(::unhex))
-        if (ok) { fails = 0; locked = false } else if (++fails >= 5) { until = System.currentTimeMillis() + 30_000; fails = 0 }
+        val expected = sp.getString("hash", null)?.let(::unhex) ?: return false
+        val ok = MessageDigest.isEqual(hash(pin, salt), expected)
+        if (ok) {
+            fails = 0
+            until = 0L
+            sp.edit().putInt("fails", 0).putLong("until", 0L).apply()
+            locked = false
+        } else {
+            fails++
+            if (fails >= 5) {
+                until = System.currentTimeMillis() + 30_000
+                fails = 0
+            }
+            sp.edit().putInt("fails", fails).putLong("until", until).apply()
+        }
         return ok
     }
 

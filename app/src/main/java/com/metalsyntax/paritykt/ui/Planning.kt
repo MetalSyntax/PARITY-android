@@ -1,16 +1,25 @@
 package com.metalsyntax.paritykt.ui
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.metalsyntax.paritykt.data.*
 import java.time.LocalDate
@@ -134,7 +143,7 @@ fun BudgetGoalsScreen(nav: Nav, goals: Boolean) {
             Text(if (tab) t("goals") else t("envelopes"), Modifier.weight(1f), style = MaterialTheme.typography.titleLarge, color = Ink)
             BrandButton(if (tab) t("addGoal") else t("kt_new_envelope"), icon = Icons.Outlined.Add) { creating = true }
         }
-        if (tab) Goals(creating) { creating = false } else Budgets(month, creating) { creating = false }
+        if (tab) Goals(nav, creating) { creating = false } else Budgets(month, creating) { creating = false }
     }
 }
 
@@ -225,10 +234,11 @@ private fun Budgets(month: YearMonth, creating: Boolean, doneCreating: () -> Uni
 }
 
 @Composable
-private fun Goals(creating: Boolean, doneCreating: () -> Unit) {
+private fun Goals(nav: Nav, creating: Boolean, doneCreating: () -> Unit) {
     val d = Store.data
     var edit by remember { mutableStateOf<Goal?>(null) }
     var contribute by remember { mutableStateOf<Goal?>(null) }
+    var historyGoalId by remember { mutableStateOf<String?>(null) }
     val saved = d.goals.sumOf { it.savedAmount }; val target = d.goals.sumOf { it.targetAmount }
     LazyColumn(contentPadding = PaddingValues(16.dp, 8.dp, 16.dp, 32.dp)) {
         if (d.goals.isEmpty()) item { Empty(Icons.Outlined.EmojiEvents, t("kt_no_goals"), t("kt_no_goals_desc"), t("addGoal")) { edit = Goal(name = "", targetAmount = 0.0, deadline = "") } }
@@ -239,18 +249,29 @@ private fun Goals(creating: Boolean, doneCreating: () -> Unit) {
             Spacer(Modifier.height(8.dp))
         }
         items(d.goals.sortedBy { it.completed }, key = { it.id }) { g ->
+            val hasTrace = g.savedAmount > 0 || g.contributions.isNotEmpty() || g.returns.isNotEmpty()
             ProgressCard(g.name, if (g.completed) Icons.Outlined.TaskAlt else Icons.Outlined.EmojiEvents, GOAL, g.savedAmount, g.targetAmount,
                 if (g.completed) t("kt_achieved") else "${t("deadline")}: ${dayLabel(g.deadline)}", if (g.completed) Income else Muted,
                 shown(g.savedAmount), "${t("kt_of")} ${shown(g.targetAmount)}", barColor = if (g.completed) Income else GOAL,
                 footer = {
-                    Text(if (g.completed) pct(g.savedAmount, g.targetAmount) else t("kt_missing", money((g.targetAmount - g.savedAmount).coerceAtLeast(0.0))),
-                        Modifier.weight(1f), style = MaterialTheme.typography.labelMedium, color = Muted)
-                    if (!g.completed) GhostButton(t("kt_contribute"), Icons.Outlined.Add, Brand, bg = Bg) { contribute = g }
+                    Column(Modifier.weight(1f)) {
+                        Text(if (g.completed) pct(g.savedAmount, g.targetAmount) else t("kt_missing", money((g.targetAmount - g.savedAmount).coerceAtLeast(0.0))),
+                            style = MaterialTheme.typography.labelMedium, color = Muted)
+                        if (g.contributions.isNotEmpty() || g.returns.isNotEmpty()) {
+                            Text(t("kt_goal_contrib_count", g.contributions.size, g.returns.size),
+                                style = MaterialTheme.typography.labelSmall, color = Muted.copy(alpha = 0.75f))
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (hasTrace) GhostButton(t("kt_goal_history"), Icons.Outlined.SwapHoriz, Ink, bg = Bg) { historyGoalId = g.id }
+                        if (!g.completed) GhostButton(t("kt_contribute"), Icons.Outlined.Add, Brand, bg = Bg) { contribute = g }
+                    }
                 }) { edit = g }
         }
     }
     if (creating || edit != null) {
         val initial = edit?.takeIf { it.name.isNotEmpty() || it.targetAmount > 0 }
+        val lockedByContribs = initial != null && initial.contributions.isNotEmpty()
         var name by remember(initial) { mutableStateOf(initial?.name ?: "") }
         var tgt by remember(initial) { mutableStateOf(initial?.targetAmount?.let(::num) ?: "") }
         var sv by remember(initial) { mutableStateOf(initial?.savedAmount?.let(::num) ?: "0") }
@@ -258,21 +279,274 @@ private fun Goals(creating: Boolean, doneCreating: () -> Unit) {
         val tg = parseAmount(tgt)
         val close = { edit = null; doneCreating() }
         FormSheet(if (initial == null) t("addGoal") else t("kt_edit_goal"), close, saveEnabled = name.isNotBlank() && tg != null && tg > 0, onSave = {
-            Store.saveGoal((initial ?: Goal(name = "", targetAmount = 0.0, deadline = "")).copy(name = name.trim(), targetAmount = tg!!,
-                savedAmount = parseAmount(sv) ?: 0.0, deadline = date.toString())); close()
+            Store.saveGoal((initial ?: Goal(name = "", targetAmount = 0.0, deadline = "")).copy(
+                name = name.trim(),
+                targetAmount = tg!!,
+                savedAmount = if (lockedByContribs) initial!!.savedAmount else (parseAmount(sv) ?: 0.0),
+                deadline = date.toString(),
+            )); close()
         }, onDelete = initial?.let { { Store.deleteGoal(it.id); close() } }) {
             Field(name, { name = it }, t("kt_goal_name_hint"))
             Field(tgt, { tgt = it }, t("kt_target"), number = true, suffix = "USD")
-            Field(sv, { sv = it }, t("kt_saved_so_far"), number = true, suffix = "USD")
+            if (lockedByContribs) {
+                Text(t("kt_goal_contribs_locked", shown(initial!!.savedAmount)), style = MaterialTheme.typography.bodySmall, color = Muted)
+            } else {
+                Field(sv, { sv = it }, t("kt_saved_so_far"), number = true, suffix = "USD")
+            }
             DateField(t("deadline"), date) { date = it }
         }
     }
     contribute?.let { g ->
-        var amount by remember(g) { mutableStateOf("") }
+        GoalContributeSheet(g, nav, onDismiss = { contribute = null })
+    }
+    historyGoalId?.let { gid ->
+        d.goals.firstOrNull { it.id == gid }?.let { g ->
+            GoalHistorySheet(g, nav, onDismiss = { historyGoalId = null })
+        }
+    }
+}
+
+@Composable
+private fun WalletChipRow(accounts: List<Account>, selectedId: String?, onSelect: (String) -> Unit) {
+    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        items(accounts, key = { it.id }) { a ->
+            val selected = a.id == selectedId
+            Row(
+                Modifier
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(if (selected) Brand.copy(alpha = 0.14f) else Bg)
+                    .border(1.dp, if (selected) Brand else Color.Transparent, RoundedCornerShape(14.dp))
+                    .tap { onSelect(a.id) }
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(icon(a.icon), null, tint = if (selected) Brand else Muted, modifier = Modifier.size(18.dp))
+                Column {
+                    Text(a.name, style = MaterialTheme.typography.labelLarge, color = if (selected) Brand else Ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(money(a.balance, a.currency), style = MaterialTheme.typography.labelSmall, color = Muted)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun GoalContributeSheet(g: Goal, nav: Nav, onDismiss: () -> Unit) {
+    val d = Store.data
+    val missingUsd = (g.targetAmount - g.savedAmount).coerceAtLeast(0.0)
+    TitledSheet(t("kt_contribute_to", g.name), "${t("kt_missing", money(missingUsd))} · ${shown(g.savedAmount)} / ${shown(g.targetAmount)}", onDismiss = onDismiss) {
+        Spacer(Modifier.height(8.dp))
+        if (d.accounts.isEmpty()) {
+            Empty(Icons.Outlined.AccountBalanceWallet, t("kt_no_wallets"), t("kt_first_wallet_desc"), t("kt_create_wallet")) {
+                onDismiss(); nav.go(Route.WALLETS)
+            }
+            return@TitledSheet
+        }
+        var accountId by remember(g.id) { mutableStateOf(d.accounts.first().id) }
+        val selectedAcc = d.accounts.firstOrNull { it.id == accountId } ?: d.accounts.first()
+        var amount by remember(g.id) { mutableStateOf("") }
+        var note by remember(g.id) { mutableStateOf("") }
         val v = parseAmount(amount)
-        Confirm(t("kt_contribute_to", g.name), "", t("kt_contribute"), enabled = v != null && v > 0, onDismiss = { contribute = null },
-            content = { Field(amount, { amount = it }, t("amount"), number = true, suffix = "USD") }) {
-            Store.saveGoal(g.copy(savedAmount = g.savedAmount + v!!)); contribute = null
+        val usdPreview = v?.let { Store.usd(it, selectedAcc.currency) } ?: 0.0
+        val missingInWallet = remember(missingUsd, selectedAcc.id, d.rates) {
+            when (selectedAcc.currency) {
+                Currency.USD, Currency.USDT -> missingUsd
+                Currency.VES -> if (d.rates.usd > 0) missingUsd * d.rates.usd else 0.0
+                Currency.EUR -> if (d.rates.usd > 0 && d.rates.eur > 0) missingUsd * d.rates.usd / d.rates.eur else missingUsd
+            }
+        }
+        val presets = remember(selectedAcc.currency) {
+            if (selectedAcc.currency == Currency.VES) listOf(100.0, 500.0, 1000.0, 5000.0)
+            else listOf(10.0, 25.0, 50.0, 100.0)
+        }
+
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Caps(t("kt_goal_from_wallet"))
+            WalletChipRow(d.accounts, selectedAcc.id) { accountId = it }
+
+            Field(amount, { amount = it }, t("amount"), number = true, suffix = selectedAcc.currency.name)
+
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (missingInWallet > 0.01) {
+                    Row(
+                        Modifier.clip(RoundedCornerShape(12.dp)).background(GOAL.copy(alpha = 0.14f)).tap { amount = num(missingInWallet) }
+                            .padding(horizontal = 12.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(t("kt_goal_complete_missing", money(missingInWallet, selectedAcc.currency)),
+                            style = MaterialTheme.typography.labelMedium, color = GOAL, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+                presets.forEach { p ->
+                    Row(
+                        Modifier.clip(RoundedCornerShape(12.dp)).background(Bg).tap { amount = num(p) }
+                            .padding(horizontal = 12.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(money(p, selectedAcc.currency), style = MaterialTheme.typography.labelMedium, color = Ink)
+                    }
+                }
+            }
+
+            if (v != null && v > 0) {
+                if (selectedAcc.currency != Currency.USD && selectedAcc.currency != Currency.USDT) {
+                    Text("≈ ${money(usdPreview)} USD", style = MaterialTheme.typography.labelMedium, color = Muted)
+                }
+                if (v > selectedAcc.balance) {
+                    Text(t("kt_goal_low_balance", money(selectedAcc.balance, selectedAcc.currency)), style = MaterialTheme.typography.labelMedium, color = Expense)
+                }
+            }
+
+            Field(note, { note = it }, "${t("note")} ${t("optional")}")
+
+            Spacer(Modifier.height(4.dp))
+            BrandButton(t("kt_contribute"), Modifier.fillMaxWidth(), Icons.Outlined.Check, enabled = v != null && v > 0) {
+                if (Store.contributeToGoal(g.id, selectedAcc.id, v!!, note)) {
+                    nav.snack(t("kt_goal_saved_ok", selectedAcc.name))
+                    onDismiss()
+                }
+            }
+        }
+    }
+}
+
+private sealed interface GoalTraceItem {
+    val date: String
+    data class Contrib(val item: GoalContribution) : GoalTraceItem { override val date get() = item.date }
+    data class Ret(val item: GoalReturn) : GoalTraceItem { override val date get() = item.date }
+}
+
+@Composable
+private fun GoalHistorySheet(g: Goal, nav: Nav, onDismiss: () -> Unit) {
+    val d = Store.data
+    var filter by remember { mutableStateOf(0) } // 0 = all, 1 = contribs, 2 = returns
+    var returningContrib by remember { mutableStateOf<GoalContribution?>(null) }
+    var customWithdraw by remember { mutableStateOf(false) }
+
+    val items = remember(g.contributions, g.returns, filter) {
+        val list = buildList {
+            if (filter != 2) g.contributions.forEach { add(GoalTraceItem.Contrib(it)) }
+            if (filter != 1) g.returns.forEach { add(GoalTraceItem.Ret(it)) }
+        }
+        list.sortedByDescending { it.date }
+    }
+
+    TitledSheet(t("kt_goal_history_title", g.name), "${shown(g.savedAmount)} / ${shown(g.targetAmount)} · ${t("kt_goal_contrib_count", g.contributions.size, g.returns.size)}", onDismiss = onDismiss) {
+        Spacer(Modifier.height(8.dp))
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            if (g.savedAmount > 0 && d.accounts.isNotEmpty()) {
+                GhostButton(t("kt_goal_custom_withdraw"), Icons.Outlined.Output, Expense, Modifier.fillMaxWidth(), bg = Expense.copy(alpha = 0.08f)) {
+                    customWithdraw = true
+                }
+            }
+            Segmented(
+                listOf(0 to t("kt_all"), 1 to "${t("kt_contribs_only")} (${g.contributions.size})", 2 to "${t("kt_returns_only")} (${g.returns.size})"),
+                filter,
+                container = Bg,
+            ) { filter = it }
+
+            if (items.isEmpty()) {
+                Empty(Icons.Outlined.History, t("kt_goal_no_movements"), "")
+            } else {
+                items.forEach { entry ->
+                    when (entry) {
+                        is GoalTraceItem.Contrib -> {
+                            val c = entry.item
+                            val accName = d.account(c.accountId)?.name ?: t("kt_goal_deleted_wallet")
+                            val sub = buildString {
+                                append("${t("kt_goal_from_wallet")}: $accName · ${dayLabel(c.date.take(10))}")
+                                if (c.originalCurrency != Currency.USD) append(" · ≈ ${money(c.normalizedAmountUSD)}")
+                                c.note?.takeIf { it.isNotBlank() }?.let { append("\n$it") }
+                            }
+                            ListRow(
+                                title = "+ ${money(c.amount, c.originalCurrency)}",
+                                subtitle = sub,
+                                leading = { Bubble(Icons.Outlined.ArrowDownward, Income) },
+                                color = Bg,
+                                trailingSlot = if (d.accounts.isNotEmpty()) {
+                                    { GhostButton(t("kt_goal_return_btn"), Icons.Outlined.Undo, Expense, bg = Surface1) { returningContrib = c } }
+                                } else null,
+                            )
+                        }
+                        is GoalTraceItem.Ret -> {
+                            val r = entry.item
+                            val toName = d.account(r.toAccountId)?.name ?: t("kt_goal_deleted_wallet")
+                            val fromName = r.fromAccountId?.let { id -> d.account(id)?.name ?: t("kt_goal_deleted_wallet") }
+                            val routeText = if (fromName != null) t("kt_goal_origin_dest", fromName, toName) else "${t("kt_goal_to_wallet")}: $toName"
+                            val sub = buildString {
+                                append("$routeText · ${dayLabel(r.date.take(10))}")
+                                if (r.originalCurrency != Currency.USD) append(" · ≈ ${money(r.normalizedAmountUSD)}")
+                                r.note?.takeIf { it.isNotBlank() }?.let { append("\n$it") }
+                            }
+                            ListRow(
+                                title = "− ${money(r.amount, r.originalCurrency)}",
+                                subtitle = sub,
+                                leading = { Bubble(Icons.Outlined.ArrowUpward, Expense) },
+                                color = Bg,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    returningContrib?.let { c ->
+        val defaultDestId = d.account(c.accountId)?.id ?: d.accounts.firstOrNull()?.id
+        var destId by remember(c.id) { mutableStateOf(defaultDestId) }
+        val destAcc = d.accounts.firstOrNull { it.id == destId }
+        Confirm(
+            title = t("kt_goal_return_btn"),
+            text = "${money(c.amount, c.originalCurrency)} (≈ ${money(c.normalizedAmountUSD)})",
+            action = t("kt_goal_return_btn"),
+            danger = true,
+            enabled = destAcc != null,
+            onDismiss = { returningContrib = null },
+            content = {
+                Caps(t("kt_goal_to_wallet"))
+                WalletChipRow(d.accounts, destId) { destId = it }
+            },
+        ) {
+            if (destAcc != null && Store.returnGoalContribution(g.id, c.id, destAcc.id)) {
+                nav.snack(t("kt_goal_returned_ok", destAcc.name))
+            }
+            returningContrib = null
+        }
+    }
+
+    if (customWithdraw && d.accounts.isNotEmpty()) {
+        var destId by remember(g.id) { mutableStateOf(d.accounts.first().id) }
+        val destAcc = d.accounts.firstOrNull { it.id == destId } ?: d.accounts.first()
+        var amount by remember(g.id) { mutableStateOf("") }
+        var note by remember(g.id) { mutableStateOf("") }
+        val v = parseAmount(amount)
+        val usdVal = v?.let { Store.usd(it, destAcc.currency) } ?: 0.0
+        val exceeds = v != null && usdVal > g.savedAmount + 0.01
+        Confirm(
+            title = t("kt_goal_withdraw"),
+            text = "${t("kt_saved_so_far")}: ${shown(g.savedAmount)}",
+            action = t("kt_goal_withdraw"),
+            danger = true,
+            enabled = v != null && v > 0 && !exceeds,
+            onDismiss = { customWithdraw = false },
+            content = {
+                Caps(t("kt_goal_to_wallet"))
+                WalletChipRow(d.accounts, destAcc.id) { destId = it }
+                Field(amount, { amount = it }, t("amount"), number = true, suffix = destAcc.currency.name)
+                if (v != null && v > 0 && destAcc.currency != Currency.USD && destAcc.currency != Currency.USDT) {
+                    Text("≈ ${money(usdVal)} USD", style = MaterialTheme.typography.labelMedium, color = Muted)
+                }
+                if (exceeds) {
+                    Text(t("kt_goal_exceeds_saved", shown(g.savedAmount)), style = MaterialTheme.typography.labelMedium, color = Expense)
+                }
+                Field(note, { note = it }, "${t("note")} ${t("optional")}")
+            },
+        ) {
+            if (Store.withdrawFromGoal(g.id, destAcc.id, v!!, note)) {
+                nav.snack(t("kt_goal_returned_ok", destAcc.name))
+            }
+            customWithdraw = false
         }
     }
 }

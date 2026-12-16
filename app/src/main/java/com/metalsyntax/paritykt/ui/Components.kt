@@ -62,9 +62,28 @@ private val nf get() = NumberFormat.getNumberInstance(I18n.locale).apply { minim
 fun symbol(c: Currency) = when (c) { Currency.USD -> "$"; Currency.EUR -> "€"; Currency.VES -> "Bs."; Currency.USDT -> "₮" }
 fun money(v: Double, c: Currency = Currency.USD) = (if (v < 0) "-" else "") + "${symbol(c)} ${nf.format(kotlin.math.abs(v))}"
 fun num(v: Double): String = nf.format(v)
-fun parseAmount(s: String): Double? = s.trim().replace(" ", "").let { t ->
-    // acepta 1.234,56 y 1234.56
-    if (t.contains(',')) t.replace(".", "").replace(',', '.').toDoubleOrNull() else t.toDoubleOrNull()
+fun parseAmount(s: String): Double? {
+    val t = s.trim().replace(" ", "")
+    if (t.isEmpty()) return null
+    val lastDot = t.lastIndexOf('.')
+    val lastComma = t.lastIndexOf(',')
+    val clean = when {
+        lastDot >= 0 && lastComma >= 0 -> {
+            if (lastDot > lastComma) t.replace(",", "")
+            else t.replace(".", "").replace(',', '.')
+        }
+        lastComma >= 0 -> {
+            val decimals = t.length - lastComma - 1
+            val after = t.substring(lastComma + 1)
+            when {
+                decimals == 3 && after.all { it.isDigit() } -> t.replace(",", "")
+                t.count { it == ',' } == 1 -> t.replace(',', '.')
+                else -> t
+            }
+        }
+        else -> t
+    }
+    return clean.toDoubleOrNull()?.takeIf { it.isFinite() }
 }
 
 /** USD normalizado → moneda de visualización (botón $ / Bs / € de la web). */

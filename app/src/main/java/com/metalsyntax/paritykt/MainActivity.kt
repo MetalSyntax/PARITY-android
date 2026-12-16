@@ -1,9 +1,16 @@
 package com.metalsyntax.paritykt
 
 import android.os.Bundle
+import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.animation.*
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -49,9 +56,14 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
             pending = bgScope.launch(Dispatchers.IO) { delay(3000); Sync.autoBackup(this@MainActivity) }
             AutoDrive.onChange(this, bgScope)
         }
+        setSecureWindow(Pin.locked)
         Reminders.schedule(this)
+        RateAlerts.schedule(this)
         AutoDrive.onOpen(this, bgScope)
-        bgScope.launch(Dispatchers.IO) { runCatching { Store.refreshRates() } }
+        bgScope.launch(Dispatchers.IO) {
+            runCatching { Store.refreshRates() }
+            runCatching { refreshRatesWidget(this@MainActivity) }
+        }
         setContent {
             val dark = Prefs.theme.dark
             LaunchedEffect(dark) {
@@ -60,41 +72,95 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                 enableEdgeToEdge(bars, bars)
             }
             ParityTheme {
-                when {
-                    Pin.locked -> LockScreen()
-                    !Prefs.onboarded -> OnboardingScreen {}
-                    // vista inicial por intent (adb: --es route WALLETS), útil para revisar pantallas
-                    else -> App(Route.entries.firstOrNull { it.name == intent?.getStringExtra("route") } ?: Route.HOME)
+                // Con la app bloqueada NO se desmonta lo que está debajo: la vista actual, el detalle, el editor
+                // abierto y el desplazamiento siguen vivos tal cual; el PIN es solo una capa opaca por encima
+                // (diálogo, para quedar sobre el editor y las hojas, que son ventanas propias). Al desbloquear
+                // se vuelve exactamente a donde se salió, sin cerrarla.
+                val lifecycleOwner = LocalLifecycleOwner.current
+                var resumed by remember { mutableStateOf(false) }
+                DisposableEffect(lifecycleOwner) {
+                    val obs = LifecycleEventObserver { _, e ->
+                        if (e == Lifecycle.Event.ON_RESUME) resumed = true else if (e == Lifecycle.Event.ON_PAUSE) resumed = false
+                    }
+                    lifecycleOwner.lifecycle.addObserver(obs)
+                    onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
+                }
+                LaunchedEffect(Pin.locked) { setSecureWindow(Pin.locked) }
+                if (!Prefs.onboarded) OnboardingScreen {}
+                // vista inicial por intent (adb: --es route WALLETS), útil para revisar pantallas
+                else Box(Modifier.then(if (Pin.locked) Modifier.clearAndSetSemantics {} else Modifier)) {
+                    App(Route.entries.firstOrNull { it.name == intent?.getStringExtra("route") } ?: Route.HOME,
+                        startNewTx = intent?.getStringExtra("open") == "newTx")
+                }
+                if (Pin.locked) {
+                    Dialog(onDismissRequest = {},
+                        properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnBackPress = false, dismissOnClickOutside = false, decorFitsSystemWindows = false)) {
+                        LockScreen(resumed = resumed)
+                    }
+                }
+                // registrado después que el de App: con la app bloqueada, atrás no navega ni cierra nada de debajo
+                BackHandler(enabled = Pin.locked) {}
+                Store.loadErrorFile?.let { backupName ->
+                    Confirm(t("kt_load_error_title"), t("kt_load_error_desc", backupName), t("done"),
+                        onDismiss = Store::clearLoadError, onConfirm = Store::clearLoadError)
                 }
             }
         }
     }
 
-    // «Bloquear con PIN al salir»: al volver de segundo plano se pide el PIN
+    /** FLAG_SECURE con la app bloqueada o en segundo plano: ni la miniatura de Recientes ni las capturas muestran el contenido. */
+    private fun setSecureWindow(secure: Boolean) {
+        if (secure) window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        else window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+    }
+
+    override fun onPause() {
+        super.onPause()
+        Store.flushPending() // último dato a disco antes de que el sistema pueda matar el proceso
+        setSecureWindow(true)
+    }
+
+    // «Bloquear con PIN al salir»: al volver de segundo plano se pide el PIN (ventana de gracia con timeout para apps externas)
     override fun onStop() {
         super.onStop()
-        if (Pin.enabled && Pin.lockOnExit && !isChangingConfigurations && !Pin.external) Pin.locked = true
+        Store.flushPending() // antes de purgar la clave del Vault al bloquear
+        val allowedExternal = Pin.consumeExternal()
+        if (Pin.enabled && Pin.lockOnExit && !isChangingConfigurations && !allowedExternal) {
+            Pin.lock()
+        }
         AutoDrive.onBackground(this, bgScope)
     }
 
-    override fun onResume() { super.onResume(); Pin.external = false }
+    override fun onResume() {
+        super.onResume()
+        if (Pin.enabled && Pin.lockOnExit && Pin.shouldLockOnResume()) {
+            Pin.lock()
+        }
+        if (!Pin.locked) setSecureWindow(false)
+    }
 
-    override fun onDestroy() { super.onDestroy(); pending?.let { if (it.isActive) Sync.autoBackup(this) } }
+    override fun onDestroy() {
+        super.onDestroy()
+        Store.flushPending()
+        pending?.let { if (it.isActive) Sync.autoBackup(this) }
+    }
 }
 
 @Composable
-private fun App(start: Route) {
+private fun App(start: Route, startNewTx: Boolean = false) {
     // guardables: si Android cierra la app mientras la cámara está abierta, al volver sigue en el mismo lugar
     var route by rememberSaveable { mutableStateOf(start) }
     var editingId by rememberSaveable { mutableStateOf<String?>(null) }
     val editing = editingId?.let { id -> Store.data.transactions.firstOrNull { it.id == id } }
-    var detail by remember { mutableStateOf<Transaction?>(null) } // tocar una transacción abre la vista detallada, no el editor
-    var newType by rememberSaveable { mutableStateOf<TxType?>(null) }
+    var detailId by rememberSaveable { mutableStateOf<String?>(null) } // tocar una transacción abre la vista detallada, no el editor
+    val detail = detailId?.let { id -> Store.data.transactions.firstOrNull { it.id == id } }
+    var newType by rememberSaveable { mutableStateOf<TxType?>(if (startNewTx) TxType.EXPENSE else null) }
     var newCurrency by rememberSaveable { mutableStateOf<Currency?>(null) } // pulsación larga en +: empezar en esa moneda
     var scanNew by rememberSaveable { mutableStateOf(false) } // Modern: «Factura» abre el editor directo en la cámara
-    var settings by remember { mutableStateOf(false) }
-    var tutorial by remember { mutableStateOf<Tutorial?>(null) }
-    var tStep by remember { mutableIntStateOf(0) }
+    var settings by rememberSaveable { mutableStateOf(false) }
+    var tutorialId by rememberSaveable { mutableStateOf<String?>(null) }
+    val tutorial = tutorialId?.let { id -> TUTORIALS.firstOrNull { it.id == id } }
+    var tStep by rememberSaveable { mutableIntStateOf(0) }
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     // Modern: presupuesto, metas, pagos, compras y análisis viven dentro de «Plan»; atrás vuelve ahí
@@ -105,14 +171,14 @@ private fun App(start: Route) {
         Store.onGoalReached = { g -> if (Feature.CELEBRATE.on) { Celebrate.goal = g.name; haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress) } }
     }
     val nav = remember {
-        Nav(go = { route = it }, back = { route = up() }, newTx = { newType = it }, openTx = { detail = it },
+        Nav(go = { route = it }, back = { route = up() }, newTx = { newType = it }, openTx = { detailId = it.id },
             snack = { m -> scope.launch { snackbar.showSnackbar(m) } }, settings = { settings = true },
             scan = { scanNew = true; newType = TxType.EXPENSE },
             undo = { m, action -> scope.launch {
                 snackbar.currentSnackbarData?.dismiss()
                 if (snackbar.showSnackbar(m, t("kt_undo"), duration = SnackbarDuration.Long) == SnackbarResult.ActionPerformed) action()
             } },
-            tutorial = { tu -> tutorial = tu; tStep = 0; tu.steps.first()?.let { route = it } })
+            tutorial = { tu -> tutorialId = tu.id; tStep = 0; tu.steps.first()?.let { route = it } })
     }
 
     Scaffold(
@@ -141,10 +207,10 @@ private fun App(start: Route) {
     }
     tutorial?.let { tu ->
         TutorialCoach(tu, tStep, onNext = {
-            if (tStep + 1 >= tu.steps.size) tutorial = null else { tStep++; tu.steps[tStep]?.let { route = it } }
-        }, onClose = { tutorial = null })
+            if (tStep + 1 >= tu.steps.size) tutorialId = null else { tStep++; tu.steps[tStep]?.let { route = it } }
+        }, onClose = { tutorialId = null })
     }
-    detail?.let { tx -> TxDetail(tx, onEdit = { detail = null; editingId = it.id }, onClose = { detail = null }) }
+    detail?.let { tx -> TxDetail(tx, onEdit = { detailId = null; editingId = it.id }, onClose = { detailId = null }) }
     if (editing != null || newType != null) TxEditor(editing, newType ?: TxType.EXPENSE, autoScan = scanNew, startCurrency = newCurrency) { editingId = null; newType = null; scanNew = false; newCurrency = null }
     if (Feature.CELEBRATE.on) Confetti()
     if (settings) SettingsSheet(nav) { settings = false }

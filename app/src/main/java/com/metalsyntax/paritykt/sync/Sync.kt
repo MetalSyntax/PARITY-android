@@ -131,7 +131,7 @@ object Sync {
         if (pull) files.firstOrNull()?.let { f ->
             val remote = driveRead(token, f.getString("id")).first
             pulled += remote.transactions.size + remote.scheduled.size + remote.budgets.size + remote.goals.size
-            Store.merge(remote)
+            AutoDrive.withRemoteMerge { Store.merge(remote) }
         }
         val today = java.time.LocalDate.now()
         val name = "parity_sync_$today.json"
@@ -170,7 +170,10 @@ object Sync {
     private fun minimal(): JSONObject = Store.encode(Store.data).apply {
         put("__backupType", "minimal"); put("syncedAt", nowIso()); put("since", JSONObject.NULL)
         val tx = getJSONArray("transactions")
-        for (i in 0 until tx.length()) tx.getJSONObject(i).remove("receipt")
+        for (i in 0 until tx.length()) {
+            tx.getJSONObject(i).remove("receipt")
+            tx.getJSONObject(i).remove("receiptFile")
+        }
     }.also { it.remove("rates") }
 
     private fun http(url: String, token: String, method: String = "GET", body: String? = null): String {
